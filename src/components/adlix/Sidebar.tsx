@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  ChevronRight,
+  CopyPlus,
   Download,
   FileText,
   Folder,
@@ -13,18 +15,25 @@ import {
   Pin,
   PinOff,
   Search,
+  Settings,
   Share,
   SquarePen,
   Trash2,
+  KeyRound,
   LogIn,
   User as UserIcon,
+  X,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import type { Conversation, FolderProject } from "@/lib/store/types";
+import { formatQuotaDisplay, SIDEBAR_WIDTH_BOUNDS } from "@/lib/store/chatStore";
 import type { UsageSummary } from "@/shared/contracts";
 import { cn, getDateBucket, type DateBucket } from "@/lib/utils";
 
 interface SidebarProps {
   open: boolean;
+  widthPx?: number;
+  onResizeWidth?: (nextWidth: number) => void;
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
   conversations: Conversation[];
@@ -41,6 +50,7 @@ interface SidebarProps {
   onArchiveConversation: (id: string) => void;
   onDeleteConversation: (id: string) => void;
   onRenameConversation: (id: string, title: string) => void;
+  onDuplicateConversation: (id: string) => void;
   onMoveToFolder: (id: string, folderId: string | null) => void;
   onExportMarkdown: (id: string) => void;
   onExportPdf: (id: string) => void;
@@ -71,6 +81,8 @@ export function AdlixMark({ className = "h-5 w-5" }: { className?: string }) {
 
 export function Sidebar({
   open,
+  widthPx = SIDEBAR_WIDTH_BOUNDS.default,
+  onResizeWidth,
   onCloseMobile,
   onCollapseDesktop,
   conversations,
@@ -87,6 +99,7 @@ export function Sidebar({
   onArchiveConversation,
   onDeleteConversation,
   onRenameConversation,
+  onDuplicateConversation,
   onMoveToFolder,
   onExportMarkdown,
   onExportPdf,
@@ -97,11 +110,71 @@ export function Sidebar({
   onOpenSettings,
 }: SidebarProps) {
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [menuOpenUpward, setMenuOpenUpward] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [showNewFolderForm, setShowNewFolderForm] = useState(false);
+  const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [newFolderName, setNewFolderName] = useState("");
   const [newFolderPrompt, setNewFolderPrompt] = useState("");
+  const [isDraggingWidth, setIsDraggingWidth] = useState(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const touchStartXRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpenId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setMenuOpenId(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpenId(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpenId]);
+
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onResizeWidth) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = widthPx;
+    setIsDraggingWidth(true);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const delta = ev.clientX - startX;
+      onResizeWidth(startWidth + delta);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      setIsDraggingWidth(false);
+      dragCleanupRef.current = null;
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  };
 
   const visibleChats = useMemo(() => {
     return conversations
@@ -120,6 +193,7 @@ export function Sidebar({
       Today: [],
       Yesterday: [],
       "Previous 7 Days": [],
+      "Previous 30 Days": [],
       Older: [],
     };
     for (const c of visibleChats) {
@@ -142,16 +216,21 @@ export function Sidebar({
     const isActive = conv.id === activeConversationId;
     const isMenuOpen = menuOpenId === conv.id;
 
+    const commitRename = () => {
+      const nextTitle = renameDraft.trim();
+      if (nextTitle && nextTitle !== conv.title) {
+        onRenameConversation(conv.id, nextTitle);
+      }
+      setRenamingId(null);
+    };
+
     if (renamingId === conv.id) {
       return (
         <form
           key={conv.id}
           onSubmit={(e) => {
             e.preventDefault();
-            if (renameDraft.trim()) {
-              onRenameConversation(conv.id, renameDraft.trim());
-            }
-            setRenamingId(null);
+            commitRename();
           }}
           className="px-2 py-1"
         >
@@ -159,7 +238,13 @@ export function Sidebar({
             autoFocus
             value={renameDraft}
             onChange={(e) => setRenameDraft(e.target.value)}
-            onBlur={() => setRenamingId(null)}
+            onBlur={commitRename}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setRenamingId(null);
+              }
+            }}
             aria-label={`Rename conversation ${conv.title}`}
             className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs text-[var(--foreground)] outline-none focus:border-[#10a37f]"
           />
@@ -173,7 +258,7 @@ export function Sidebar({
         className={cn(
           "group relative flex items-center rounded-lg transition-colors",
           isActive
-            ? "bg-[var(--surface-elevated)] text-[var(--foreground)]"
+            ? "bg-[var(--surface-elevated)] font-medium text-[var(--foreground)]"
             : "text-[var(--foreground)]/85 hover:bg-[var(--surface-hover)]"
         )}
       >
@@ -183,6 +268,11 @@ export function Sidebar({
             onSelectConversation(conv.id);
             onCloseMobile();
           }}
+          onDoubleClick={() => {
+            setRenamingId(conv.id);
+            setRenameDraft(conv.title);
+          }}
+          title={conv.title}
           className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left text-[13px]"
         >
           {conv.isPinned && <Pin className="h-3 w-3 shrink-0 text-[#10a37f]" />}
@@ -193,22 +283,34 @@ export function Sidebar({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
+            if (!isMenuOpen && typeof window !== "undefined") {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setMenuOpenUpward(rect.bottom > window.innerHeight - 280);
+            }
             setMenuOpenId(isMenuOpen ? null : conv.id);
           }}
           aria-label={`Options for '${conv.title}'`}
           className={cn(
             "mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-opacity",
-            isMenuOpen || isActive ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+            isMenuOpen || isActive ? "opacity-100" : "opacity-100 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
           )}
         >
           <MoreHorizontal className="h-4 w-4" />
         </button>
 
-        {isMenuOpen && (
-          <div
-            className="absolute right-1 top-full z-30 mt-1 w-48 rounded-xl border border-[var(--border)] bg-[var(--background)] p-1 shadow-xl"
-            onMouseLeave={() => setMenuOpenId(null)}
-          >
+        <AnimatePresence>
+          {isMenuOpen && (
+            <motion.div
+              ref={menuContainerRef}
+              initial={{ opacity: 0, scale: 0.96, y: menuOpenUpward ? 4 : -4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: menuOpenUpward ? 4 : -4 }}
+              transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+              className={cn(
+                "absolute right-1 z-50 w-48 rounded-xl border border-[var(--border)] bg-[var(--background)] p-1 shadow-xl",
+                menuOpenUpward ? "bottom-full mb-1 origin-bottom-right" : "top-full mt-1 origin-top-right"
+              )}
+            >
             <button
               type="button"
               onClick={() => {
@@ -231,6 +333,17 @@ export function Sidebar({
             >
               <Pencil className="h-3.5 w-3.5" />
               Rename
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onDuplicateConversation(conv.id);
+                setMenuOpenId(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs hover:bg-[var(--surface-hover)]"
+            >
+              <CopyPlus className="h-3.5 w-3.5" />
+              Duplicate
             </button>
             <button
               type="button"
@@ -321,30 +434,85 @@ export function Sidebar({
               <Trash2 className="h-3.5 w-3.5" />
               Delete
             </button>
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     );
   };
 
   return (
     <>
-      {/* Mobile Backdrop */}
-      {open && (
-        <div
-          className="fixed inset-0 z-30 bg-black/50 md:hidden"
-          onClick={onCloseMobile}
-          aria-hidden="true"
-        />
-      )}
+      {/* Mobile & Split-Screen Drawer Backdrop */}
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+            onClick={onCloseMobile}
+            aria-hidden="true"
+          />
+        )}
+      </AnimatePresence>
 
       <aside
         aria-label="Chat navigation"
+        style={{ "--sidebar-width": `${widthPx}px` } as React.CSSProperties}
+        onTouchStart={(e) => {
+          touchStartXRef.current = e.touches[0]?.clientX ?? null;
+        }}
+        onTouchEnd={(e) => {
+          const startX = touchStartXRef.current;
+          const endX = e.changedTouches[0]?.clientX;
+          touchStartXRef.current = null;
+          if (startX !== null && endX !== undefined && startX - endX > 60) {
+            onCloseMobile();
+          }
+        }}
         className={cn(
-          "no-print fixed inset-y-0 left-0 z-40 flex w-[260px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar)] transition-transform duration-200 md:static",
-          open ? "translate-x-0" : "-translate-x-full md:hidden"
+          "no-print fixed inset-y-0 left-0 z-40 flex w-[260px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar)] lg:relative",
+          !isDraggingWidth && "transition-[width,transform,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]",
+          open
+            ? "translate-x-0 shadow-2xl lg:w-[var(--sidebar-width)] lg:opacity-100 lg:shadow-none"
+            : "-translate-x-full invisible lg:w-0 lg:overflow-hidden lg:border-r-0 lg:opacity-0 lg:pointer-events-none"
         )}
       >
+        {/* Limited Hold & Drag Right-Edge Resize Handle */}
+        {onResizeWidth && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            aria-valuemin={SIDEBAR_WIDTH_BOUNDS.min}
+            aria-valuemax={SIDEBAR_WIDTH_BOUNDS.max}
+            aria-valuenow={widthPx}
+            tabIndex={0}
+            onPointerDown={handleResizePointerDown}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight") {
+                e.preventDefault();
+                onResizeWidth(widthPx + 20);
+              } else if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                onResizeWidth(widthPx - 20);
+              }
+            }}
+            title="Drag to resize sidebar"
+            className="hidden lg:flex absolute inset-y-0 right-0 z-30 w-2 translate-x-1/2 cursor-col-resize items-center justify-center touch-none select-none group outline-none"
+          >
+            <div
+              className={cn(
+                "h-full w-0.5 transition-colors",
+                isDraggingWidth
+                  ? "bg-[#10a37f]"
+                  : "bg-transparent group-hover:bg-[#10a37f]/65 group-focus-visible:bg-[#10a37f]"
+              )}
+            />
+          </div>
+        )}
         {/* Top Row */}
         <div className="flex h-13 items-center justify-between px-3">
           <button
@@ -360,29 +528,15 @@ export function Sidebar({
             <span className="font-display">Adlix</span>
           </button>
 
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={onCollapseDesktop}
-              aria-label="Close sidebar"
-              title="Close sidebar (Ctrl+Shift+S)"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
-            >
-              <PanelLeftClose className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onNewChat();
-                onCloseMobile();
-              }}
-              aria-label="New chat"
-              title="New chat (Ctrl+Shift+O)"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
-            >
-              <SquarePen className="h-4 w-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onCollapseDesktop}
+            aria-label="Close sidebar"
+            title="Close sidebar (Ctrl+Shift+S)"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
         </div>
 
         {/* Primary Quick Actions */}
@@ -416,12 +570,25 @@ export function Sidebar({
           {/* Projects / Folders */}
           <div className="mb-3">
             <div className="flex items-center justify-between px-2 py-1">
-              <span className="text-[11px] font-medium text-[var(--muted-foreground)]">
-                Projects
-              </span>
               <button
                 type="button"
-                onClick={() => setShowNewFolderForm((v) => !v)}
+                onClick={() => setProjectsExpanded((v) => !v)}
+                className="flex items-center gap-1 text-[11px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+              >
+                <ChevronRight
+                  className={cn(
+                    "h-3 w-3 transition-transform duration-150",
+                    projectsExpanded && "rotate-90"
+                  )}
+                />
+                <span>Projects</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProjectsExpanded(true);
+                  setShowNewFolderForm((v) => !v);
+                }}
                 aria-label="Create project folder"
                 className="rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
               >
@@ -429,77 +596,107 @@ export function Sidebar({
               </button>
             </div>
 
-            {showNewFolderForm && (
-              <form
-                onSubmit={handleFolderSubmit}
-                className="mb-2 space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--background)] p-2"
-              >
-                <input
-                  value={newFolderName}
-                  onChange={(e) => setNewFolderName(e.target.value)}
-                  placeholder="Project name"
-                  aria-label="Project name"
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--sidebar)] px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-[#10a37f]"
-                />
-                <input
-                  value={newFolderPrompt}
-                  onChange={(e) => setNewFolderPrompt(e.target.value)}
-                  placeholder="Optional instructions..."
-                  aria-label="Project instructions"
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--sidebar)] px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-[#10a37f]"
-                />
-                <div className="flex justify-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowNewFolderForm(false)}
-                    className="rounded px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)]"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="rounded bg-[#10a37f] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0e906f]"
-                  >
-                    Create
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {folders.map((folder) => {
-              const selected = activeFolderFilter === folder.id;
-              return (
-                <div
-                  key={folder.id}
-                  className={cn(
-                    "group flex items-center justify-between rounded-lg px-2 py-1.5 text-[13px] transition-colors",
-                    selected
-                      ? "bg-[var(--surface-elevated)] font-medium text-[var(--foreground)]"
-                      : "text-[var(--foreground)]/85 hover:bg-[var(--surface-hover)]"
-                  )}
+            <AnimatePresence initial={false}>
+              {projectsExpanded && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
                 >
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSelectFolderFilter(selected ? null : folder.id)
-                    }
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                  >
-                    <Folder className="h-3.5 w-3.5 shrink-0" style={{ color: folder.color }} />
-                    <span className="truncate">{folder.name}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteFolder(folder.id)}
-                    aria-label={`Delete project '${folder.name}'`}
-                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 rounded p-0.5 text-[var(--muted-foreground)] hover:text-rose-500"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              );
-            })}
+                  {showNewFolderForm && (
+                    <form
+                      onSubmit={handleFolderSubmit}
+                      className="mb-2 space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--background)] p-2"
+                    >
+                      <input
+                        value={newFolderName}
+                        onChange={(e) => setNewFolderName(e.target.value)}
+                        placeholder="Project name"
+                        aria-label="Project name"
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--sidebar)] px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-[#10a37f]"
+                      />
+                      <input
+                        value={newFolderPrompt}
+                        onChange={(e) => setNewFolderPrompt(e.target.value)}
+                        placeholder="Optional instructions..."
+                        aria-label="Project instructions"
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--sidebar)] px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-[#10a37f]"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowNewFolderForm(false)}
+                          className="rounded px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="rounded bg-[#10a37f] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0e906f]"
+                        >
+                          Create
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {folders.map((folder) => {
+                    const selected = activeFolderFilter === folder.id;
+                    return (
+                      <div
+                        key={folder.id}
+                        className={cn(
+                          "group flex items-center justify-between rounded-lg px-2 py-1.5 text-[13px] transition-colors",
+                          selected
+                            ? "bg-[var(--surface-elevated)] font-medium text-[var(--foreground)]"
+                            : "text-[var(--foreground)]/85 hover:bg-[var(--surface-hover)]"
+                        )}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSelectFolderFilter(selected ? null : folder.id)
+                          }
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          <Folder className="h-3.5 w-3.5 shrink-0" style={{ color: folder.color }} />
+                          <span className="truncate">{folder.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteFolder(folder.id)}
+                          aria-label={`Delete project '${folder.name}'`}
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 rounded p-0.5 text-[var(--muted-foreground)] hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
+
+          {activeFolderFilter && (
+            <div className="mb-2 flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-[11px]">
+              <span className="truncate text-[var(--muted-foreground)]">
+                Project:{" "}
+                <strong className="text-[var(--foreground)]">
+                  {folders.find((f) => f.id === activeFolderFilter)?.name || "Selected"}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => onSelectFolderFilter(null)}
+                aria-label="Clear project filter"
+                className="ml-1 rounded p-0.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
 
           {/* Pinned Chats */}
           {pinnedChats.length > 0 && (
@@ -534,60 +731,109 @@ export function Sidebar({
 
         {/* Footer: Server Quota + User Account / Sign In */}
         <div className="border-t border-[var(--border)] p-2.5 space-y-2">
-          {usage && (
-            <button
-              type="button"
-              onClick={() => onOpenSettings("usage")}
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-left hover:bg-[var(--surface-hover)] transition-colors"
-            >
-              <div className="flex items-center justify-between text-[11px] font-medium text-[var(--foreground)]">
-                <span>{usage.plan === "guest" ? "Guest allowance" : "Free 5h quota"}</span>
-                <span className="font-mono tabular-nums text-[var(--muted-foreground)]">
-                  {usage.quota.remaining.toLocaleString()} / {usage.quota.limit.toLocaleString()}{" "}
-                  {usage.quota.unit === "messages" ? "msgs" : "tok"}
-                </span>
-              </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]">
-                <div
-                  className="h-full rounded-full bg-[#10a37f] transition-all"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.round((usage.quota.remaining / Math.max(1, usage.quota.limit)) * 100)
-                    )}%`,
-                  }}
-                />
-              </div>
-            </button>
-          )}
+          {usage && (() => {
+            const q = formatQuotaDisplay(usage);
+            return (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenSettings(
+                    usage.plan === "guest" && q.isLimitReached ? "providers" : "usage"
+                  )
+                }
+                aria-label={`${q.label}: ${q.shortCounterText} (${q.unitLabel})`}
+                className={cn(
+                  "w-full rounded-xl border bg-[var(--background)] px-3 py-2 text-left hover:bg-[var(--surface-hover)] transition-colors",
+                  q.isLimitReached ? "border-amber-500/50" : "border-[var(--border)]"
+                )}
+              >
+                <div className="flex items-center justify-between gap-1.5 text-[11px] font-medium text-[var(--foreground)]">
+                  <span className={cn("truncate", q.isLimitReached && "text-amber-500")}>
+                    {q.label}
+                  </span>
+                  <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--muted-foreground)]">
+                    {q.shortCounterText}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+                  <div
+                    className={cn(
+                      "h-full rounded-full transition-all",
+                      q.isLimitReached ? "bg-amber-500" : "bg-[#10a37f]"
+                    )}
+                    style={{ width: `${q.usedPercent}%` }}
+                  />
+                </div>
+                {usage.plan === "guest" && q.isLimitReached && (
+                  <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--muted-foreground)]">
+                    Sign in free or add your own API key (BYOK) to continue.
+                  </p>
+                )}
+              </button>
+            );
+          })()}
 
           {userEmail ? (
-            <button
-              type="button"
-              onClick={() => onOpenSettings("general")}
-              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-[var(--surface-hover)] transition-colors"
-            >
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#10a37f] text-xs font-semibold text-white">
-                {userEmail[0]?.toUpperCase() || <UserIcon className="h-3.5 w-3.5" />}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-medium text-[var(--foreground)]">
-                  {userEmail}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onOpenSettings("general")}
+                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-[var(--surface-hover)] transition-colors"
+              >
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#10a37f] text-xs font-semibold text-white">
+                  {userEmail[0]?.toUpperCase() || <UserIcon className="h-3.5 w-3.5" />}
                 </div>
-                <div className="text-[11px] text-[var(--muted-foreground)]">
-                  Free · Synced
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs font-medium text-[var(--foreground)]">
+                    {userEmail}
+                  </div>
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    Free · Synced
+                  </div>
                 </div>
-              </div>
-            </button>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenSettings("general")}
+                aria-label="Open Settings"
+                title="Settings (Ctrl+,)"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+              >
+                <Settings className="h-4 w-4" />
+              </button>
+            </div>
           ) : (
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--surface-elevated)] px-3 py-2 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              Sign in or create free account
-            </button>
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--surface-elevated)] px-3 py-2 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors"
+                >
+                  <LogIn className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Sign in free</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenSettings("general")}
+                  aria-label="Open Settings"
+                  title="Settings (Ctrl+,)"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+                >
+                  <Settings className="h-4 w-4" />
+                </button>
+              </div>
+              {usage?.plan === "guest" && formatQuotaDisplay(usage).isLimitReached && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSettings("providers")}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-[#10a37f]" />
+                  Add own API key (BYOK)
+                </button>
+              )}
+            </div>
           )}
         </div>
       </aside>

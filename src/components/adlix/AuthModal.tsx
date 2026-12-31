@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { KeyRound, Mail, ShieldCheck } from "lucide-react";
 import { Dialog } from "@/components/ui/Dialog";
+import { ShimmerButton } from "@/components/ui/motion-kit";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
 interface AuthModalProps {
@@ -148,13 +149,13 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
                 />
               </div>
             </div>
-            <button
+            <ShimmerButton
               type="submit"
               disabled={loading || !email.trim()}
-              className="w-full rounded-xl bg-[#10a37f] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#0e906f] transition-colors disabled:opacity-50"
+              className="w-full"
             >
               {loading ? "Sending code..." : "Send 6-digit code"}
-            </button>
+            </ShimmerButton>
           </form>
         ) : (
           <form onSubmit={handleVerifyOtp} className="space-y-3">
@@ -185,13 +186,13 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
               >
                 Change email
               </button>
-              <button
+              <ShimmerButton
                 type="submit"
                 disabled={loading || otp.length !== 6}
-                className="flex-1 rounded-xl bg-[#10a37f] px-3 py-2 text-sm font-medium text-white hover:bg-[#0e906f] disabled:opacity-50"
+                className="flex-1 px-3 py-2"
               >
                 {loading ? "Verifying..." : "Verify & Sign in"}
-              </button>
+              </ShimmerButton>
             </div>
           </form>
         )}

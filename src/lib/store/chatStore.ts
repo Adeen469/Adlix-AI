@@ -52,6 +52,34 @@ export function resolveActiveBranch(
   return { path, siblingsByMessageId };
 }
 
+/**
+ * Walks parentId pointers from `endMessageId` up to root to produce the exact
+ * chronological message chain for regeneration or branched follow-ups.
+ */
+export function buildAncestorChain(
+  messages: ChatMessage[],
+  endMessageId: string | null
+): ChatMessage[] {
+  if (!endMessageId) return [];
+  const byId = new Map<string, ChatMessage>();
+  for (const m of messages) {
+    byId.set(m.id, m);
+  }
+  const chain: ChatMessage[] = [];
+  const visited = new Set<string>();
+  let cursorId: string | null = endMessageId;
+  while (cursorId) {
+    if (visited.has(cursorId)) break;
+    visited.add(cursorId);
+    const msg = byId.get(cursorId);
+    if (!msg) break;
+    chain.push(msg);
+    cursorId = msg.parentId;
+  }
+  chain.reverse();
+  return chain;
+}
+
 export function deriveConversationTitle(firstPrompt: string): string {
   const cleaned = firstPrompt.replace(/\s+/g, " ").trim();
   if (!cleaned) return "New chat";
@@ -132,4 +160,163 @@ export function validateImportedBundle(raw: unknown): {
     return { valid: false, error: "Import exceeds 500 conversation limit." };
   }
   return { valid: true, bundle: obj as unknown as ExportedAccountBundle };
+}
+
+export function formatQuotaDisplay(usage: {
+  plan: "guest" | "free";
+  quota: {
+    limit: number;
+    used: number;
+    reserved: number;
+    remaining: number;
+    unit: "messages" | "tokens";
+  };
+}) {
+  const limit = Math.max(1, usage.quota.limit);
+  const used = Math.min(limit, Math.max(0, usage.quota.used));
+  const usedPercent = Math.min(100, Math.round((used / limit) * 100));
+  const isLimitReached = used >= limit || usage.quota.remaining <= 0;
+
+  const label =
+    usage.plan === "guest"
+      ? isLimitReached
+        ? "Guest limit reached"
+        : "Guest allowance"
+      : isLimitReached
+        ? "Free 5h limit reached"
+        : "Free 5h quota";
+
+  const shortCounterText = `${used.toLocaleString()} / ${limit.toLocaleString()} used`;
+  const unitLabel = usage.quota.unit === "messages" ? "messages" : "tokens";
+
+  return {
+    used,
+    limit,
+    usedPercent,
+    isLimitReached,
+    label,
+    shortCounterText,
+    unitLabel,
+  };
+}
+
+export function branchConversationAtMessage(
+  conv: Conversation,
+  upToMessageId: string,
+  createId: () => string
+): Conversation {
+  const { path } = resolveActiveBranch(conv.messages, conv.activeBranchByParent);
+  const cutoffIdx = path.findIndex((m) => m.id === upToMessageId);
+  const slice = cutoffIdx >= 0 ? path.slice(0, cutoffIdx + 1) : path;
+  const newConvId = createId();
+  const now = new Date().toISOString();
+
+  let prevId: string | null = null;
+  const clonedMessages: ChatMessage[] = slice.map((m) => {
+    const nextId = createId();
+    const cloned: ChatMessage = {
+      ...m,
+      id: nextId,
+      conversationId: newConvId,
+      parentId: prevId,
+    };
+    prevId = nextId;
+    return cloned;
+  });
+
+  return {
+    ...conv,
+    id: newConvId,
+    title: `${conv.title} (Branch)`.slice(0, 80),
+    isPinned: false,
+    isArchived: false,
+    shareId: undefined,
+    shareToken: undefined,
+    activeBranchByParent: {},
+    messages: clonedMessages,
+    lastMessageAt: now,
+    createdAt: now,
+  };
+}
+
+export function duplicateConversation(
+  conv: Conversation,
+  createId: () => string
+): Conversation {
+  const newConvId = createId();
+  const now = new Date().toISOString();
+  const idMap = new Map<string, string>();
+  for (const m of conv.messages) {
+    idMap.set(m.id, createId());
+  }
+
+  const clonedMessages: ChatMessage[] = conv.messages.map((m) => ({
+    ...m,
+    id: idMap.get(m.id)!,
+    conversationId: newConvId,
+    parentId: m.parentId ? idMap.get(m.parentId) ?? null : null,
+  }));
+
+  const clonedBranches: Record<string, string> = {};
+  for (const [k, v] of Object.entries(conv.activeBranchByParent)) {
+    const mappedKey = k === "__root__" ? "__root__" : idMap.get(k);
+    const mappedVal = idMap.get(v);
+    if (mappedKey && mappedVal) {
+      clonedBranches[mappedKey] = mappedVal;
+    }
+  }
+
+  return {
+    ...conv,
+    id: newConvId,
+    title: `${conv.title} (Copy)`.slice(0, 80),
+    isPinned: false,
+    isArchived: false,
+    shareId: undefined,
+    shareToken: undefined,
+    activeBranchByParent: clonedBranches,
+    messages: clonedMessages,
+    lastMessageAt: now,
+    createdAt: now,
+  };
+}
+
+export const SIDEBAR_WIDTH_BOUNDS = {
+  min: 220,
+  default: 260,
+  max: 360,
+} as const;
+
+export const CANVAS_WIDTH_BOUNDS = {
+  min: 320,
+  default: 520,
+  max: 780,
+} as const;
+
+export function clampSidebarWidth(
+  proposedWidth: number,
+  viewportWidth: number,
+  canvasReservedWidth = 0
+): number {
+  const minChatWidth = 320;
+  const availableMax = Math.max(
+    SIDEBAR_WIDTH_BOUNDS.min,
+    viewportWidth - canvasReservedWidth - minChatWidth
+  );
+  const upper = Math.min(SIDEBAR_WIDTH_BOUNDS.max, availableMax);
+  return Math.round(Math.max(SIDEBAR_WIDTH_BOUNDS.min, Math.min(upper, proposedWidth)));
+}
+
+export function clampCanvasWidth(
+  proposedWidth: number,
+  viewportWidth: number,
+  sidebarReservedWidth = 0
+): number {
+  const minChatWidth = 320;
+  const availableMax = Math.max(
+    CANVAS_WIDTH_BOUNDS.min,
+    viewportWidth - sidebarReservedWidth - minChatWidth
+  );
+  const upper = Math.min(CANVAS_WIDTH_BOUNDS.max, availableMax);
+  return Math.round(Math.max(CANVAS_WIDTH_BOUNDS.min, Math.min(upper, proposedWidth)));
 }

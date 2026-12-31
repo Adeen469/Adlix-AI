@@ -25,7 +25,11 @@ import type {
   ThemePreference,
   UserPreferences,
 } from "@/lib/store/types";
+import { formatQuotaDisplay } from "@/lib/store/chatStore";
 import type { UsageSummary } from "@/shared/contracts";
+import * as RadixTabs from "@radix-ui/react-tabs";
+import * as RadixSwitch from "@radix-ui/react-switch";
+import { motion } from "motion/react";
 import { platformAdapter, type ByokCredential } from "@/platform/adapter";
 import { Dialog } from "@/components/ui/Dialog";
 import { cn } from "@/lib/utils";
@@ -52,6 +56,7 @@ interface SettingsModalProps {
   onRemoveByok: (provider: ByokCredential["provider"]) => void;
   onUnlockVault: (passphrase: string) => Promise<void>;
   userEmail: string | null;
+  onOpenAuth: () => void;
   onSignOut: () => void;
 }
 
@@ -87,6 +92,7 @@ export function SettingsModal({
   onRemoveByok,
   onUnlockVault,
   userEmail,
+  onOpenAuth,
   onSignOut,
 }: SettingsModalProps) {
   const [tab, setTab] = useState(initialTab);
@@ -120,32 +126,44 @@ export function SettingsModal({
 
   return (
     <Dialog open={open} onClose={onClose} title="Settings" maxWidthClass="max-w-3xl">
-      <div className="flex min-h-[460px] flex-col md:flex-row">
-        {/* Left Nav */}
-        <nav
+      <RadixTabs.Root
+        value={tab}
+        onValueChange={setTab}
+        orientation="vertical"
+        className="flex min-h-[460px] flex-col md:flex-row"
+      >
+        {/* Left Nav with Animate UI Sliding Tab Indicator */}
+        <RadixTabs.List
           aria-label="Settings sections"
           className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--sidebar)] p-2.5 md:w-52 md:flex-col md:border-b-0 md:border-r"
         >
           {TABS.map((t) => {
             const Icon = t.icon;
+            const active = tab === t.id;
             return (
-              <button
+              <RadixTabs.Trigger
                 key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
+                value={t.id}
                 className={cn(
-                  "flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors",
-                  tab === t.id
-                    ? "bg-[var(--surface-elevated)] text-[var(--foreground)]"
+                  "relative flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors outline-none",
+                  active
+                    ? "text-[var(--foreground)]"
                     : "text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
                 )}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{t.label}</span>
-              </button>
+                {active && (
+                  <motion.span
+                    layoutId="settings-active-tab"
+                    transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                    className="absolute inset-0 rounded-xl bg-[var(--surface-elevated)] shadow-xs"
+                  />
+                )}
+                <Icon className="relative z-10 h-4 w-4 shrink-0" />
+                <span className="relative z-10">{t.label}</span>
+              </RadixTabs.Trigger>
             );
           })}
-        </nav>
+        </RadixTabs.List>
 
         {/* Content */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5 text-sm">
@@ -233,28 +251,31 @@ export function SettingsModal({
                     Remember preferences across non-temporary chats.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={preferences.memoryEnabled}
-                  onClick={() =>
+                <RadixSwitch.Root
+                  checked={preferences.memoryEnabled}
+                  onCheckedChange={(checked) =>
                     onUpdatePreferences({
                       ...preferences,
-                      memoryEnabled: !preferences.memoryEnabled,
+                      memoryEnabled: checked,
                     })
                   }
+                  aria-label="Toggle Cross-Chat Memory"
                   className={cn(
-                    "h-6 w-11 rounded-full p-0.5 transition-colors",
+                    "relative flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#10a37f]",
                     preferences.memoryEnabled ? "bg-[#10a37f]" : "bg-[var(--border)]"
                   )}
                 >
-                  <div
-                    className={cn(
-                      "h-5 w-5 rounded-full bg-white transition-transform",
-                      preferences.memoryEnabled ? "translate-x-5" : "translate-x-0"
-                    )}
-                  />
-                </button>
+                  <RadixSwitch.Thumb asChild>
+                    <motion.span
+                      layout
+                      transition={{ type: "spring", stiffness: 600, damping: 34 }}
+                      className={cn(
+                        "block h-5 w-5 rounded-full bg-white shadow-sm",
+                        preferences.memoryEnabled ? "translate-x-5" : "translate-x-0"
+                      )}
+                    />
+                  </RadixSwitch.Thumb>
+                </RadixSwitch.Root>
               </div>
 
               <form
@@ -428,34 +449,77 @@ export function SettingsModal({
                 </button>
               </div>
 
-              {usage ? (
-                <div className="space-y-3 rounded-xl border border-[var(--border)] p-4">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-[var(--muted-foreground)]">Current plan</span>
-                    <span className="font-semibold uppercase">{usage.plan}</span>
+              {usage ? (() => {
+                const q = formatQuotaDisplay(usage);
+                return (
+                  <div className="space-y-3 rounded-xl border border-[var(--border)] p-4">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--muted-foreground)]">Current plan</span>
+                      <span className="font-semibold uppercase">{usage.plan}</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-xs tabular-nums">
+                        <span className={cn(q.isLimitReached ? "font-medium text-amber-500" : "text-[var(--muted-foreground)]")}>
+                          {q.isLimitReached && usage.plan === "guest" ? "Guest limit reached" : "Quota used"}
+                        </span>
+                        <span className="font-mono font-semibold">
+                          {q.shortCounterText} ({q.unitLabel})
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+                        <div
+                          className={cn(
+                            "h-full rounded-full transition-all",
+                            q.isLimitReached ? "bg-amber-500" : "bg-[#10a37f]"
+                          )}
+                          style={{ width: `${q.usedPercent}%` }}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex justify-between text-xs tabular-nums">
+                      <span className="text-[var(--muted-foreground)]">Resets / window ends</span>
+                      <span>{new Date(usage.quota.windowEndsAt).toLocaleString()}</span>
+                    </div>
+                    <div className="flex justify-between text-xs tabular-nums">
+                      <span className="text-[var(--muted-foreground)]">Tavily Search safety budget</span>
+                      <span className="font-mono">
+                        {usage.search.monthlyUsed} / {usage.search.monthlyCeiling} used
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--muted-foreground)]">Accounting accuracy</span>
+                      <span>{usage.accuracy}</span>
+                    </div>
+
+                    {usage.plan === "guest" && q.isLimitReached && (
+                      <div className="mt-2 space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+                        <p className="font-medium text-[var(--foreground)]">
+                          Guest limit reached ({q.shortCounterText}). Sign in for 25,000 tokens per 5 hours or add your own API key (BYOK).
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenAuth();
+                            }}
+                            className="rounded-lg bg-[#10a37f] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0e906f]"
+                          >
+                            Log in free
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTab("providers")}
+                            className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)]"
+                          >
+                            Add API key (BYOK)
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div className="flex justify-between text-xs tabular-nums">
-                    <span className="text-[var(--muted-foreground)]">Remaining allowance</span>
-                    <span className="font-mono font-semibold">
-                      {usage.quota.remaining.toLocaleString()} / {usage.quota.limit.toLocaleString()} {usage.quota.unit}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-xs tabular-nums">
-                    <span className="text-[var(--muted-foreground)]">Resets / window ends</span>
-                    <span>{new Date(usage.quota.windowEndsAt).toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between text-xs tabular-nums">
-                    <span className="text-[var(--muted-foreground)]">Tavily Search safety budget</span>
-                    <span className="font-mono">
-                      {usage.search.monthlyUsed} / {usage.search.monthlyCeiling} credits
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-xs">
-                    <span className="text-[var(--muted-foreground)]">Accounting accuracy</span>
-                    <span>{usage.accuracy}</span>
-                  </div>
-                </div>
-              ) : (
+                );
+              })() : (
                 <p className="text-xs text-[var(--muted-foreground)]">Loading quota telemetry...</p>
               )}
             </div>
@@ -498,8 +562,8 @@ export function SettingsModal({
 
           {tab === "data" && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between rounded-xl border border-[var(--border)] p-3.5">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] p-3.5">
+                <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold">Export all data (JSON)</div>
                   <div className="text-[11px] text-[var(--muted-foreground)]">
                     Includes conversations, folders, memories, and preferences (never BYOK keys).
@@ -508,15 +572,15 @@ export function SettingsModal({
                 <button
                   type="button"
                   onClick={onExportAllData}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-medium hover:bg-[var(--surface-hover)]"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-medium hover:bg-[var(--surface-hover)]"
                 >
                   <Download className="h-3.5 w-3.5" />
                   Export
                 </button>
               </div>
 
-              <div className="flex items-center justify-between rounded-xl border border-[var(--border)] p-3.5">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] p-3.5">
+                <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold">Import data (JSON)</div>
                   <div className="text-[11px] text-[var(--muted-foreground)]">
                     Validates Adlix v1 export bundles safely.
@@ -538,22 +602,22 @@ export function SettingsModal({
                 <button
                   type="button"
                   onClick={() => importInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-medium hover:bg-[var(--surface-hover)]"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-medium hover:bg-[var(--surface-hover)]"
                 >
                   <Upload className="h-3.5 w-3.5" />
                   Import
                 </button>
               </div>
 
-              <div className="flex items-center justify-between rounded-xl border border-rose-500/30 bg-rose-500/5 p-3.5">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/5 p-3.5">
+                <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-rose-500">Delete all chats</div>
                   <div className="text-[11px] text-[var(--muted-foreground)]">
                     Permanently removes all local and synced threads.
                   </div>
                 </div>
                 {confirmClearAll ? (
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setConfirmClearAll(false)}
@@ -576,7 +640,7 @@ export function SettingsModal({
                   <button
                     type="button"
                     onClick={() => setConfirmClearAll(true)}
-                    className="rounded-xl bg-rose-600 px-3 py-2 text-xs font-medium text-white hover:bg-rose-700"
+                    className="shrink-0 rounded-xl bg-rose-600 px-3 py-2 text-xs font-medium text-white hover:bg-rose-700"
                   >
                     Delete all
                   </button>
@@ -594,6 +658,9 @@ export function SettingsModal({
                     ["Search chats", "Ctrl/Cmd + K"],
                     ["New chat", "Ctrl/Cmd + Shift + O"],
                     ["Toggle sidebar", "Ctrl/Cmd + Shift + S"],
+                    ["Toggle temporary chat", "Alt + T"],
+                    ["Toggle Canvas", "Ctrl/Cmd + Shift + C"],
+                    ["Open settings", "Ctrl/Cmd + ,"],
                     ["Open shortcuts", "Ctrl/Cmd + /"],
                     ["Close modal / Stop", "Escape"],
                   ].map(([label, keys]) => (
@@ -622,7 +689,7 @@ export function SettingsModal({
             </div>
           )}
         </div>
-      </div>
+      </RadixTabs.Root>
     </Dialog>
   );
 }

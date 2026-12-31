@@ -11,10 +11,19 @@ import {
   validateExternalEndpointUrl,
 } from "../../src/server/security/ssrf";
 import {
+  branchConversationAtMessage,
+  buildAncestorChain,
+  CANVAS_WIDTH_BOUNDS,
+  clampCanvasWidth,
+  clampSidebarWidth,
+  duplicateConversation,
   extractExplicitMemoryCandidate,
   formatConversationMarkdown,
+  formatQuotaDisplay,
   resolveActiveBranch,
+  SIDEBAR_WIDTH_BOUNDS,
 } from "../../src/lib/store/chatStore";
+import { getDateBucket } from "../../src/lib/utils";
 import type { ChatMessage, Conversation } from "../../src/lib/store/types";
 
 test("guest daily quota enforces 5 messages/UTC day and supports idempotent retries", async () => {
@@ -147,3 +156,161 @@ test("branching resolver, memory extractor, and markdown export work determinist
   });
   assert.ok(est >= 16);
 });
+
+test("formatQuotaDisplay formats used/total counts, progressive fill percentage, and limit-reached labels", () => {
+  const guestStart = formatQuotaDisplay({
+    plan: "guest",
+    quota: { limit: 5, used: 0, reserved: 0, remaining: 5, unit: "messages" },
+  });
+  assert.equal(guestStart.shortCounterText, "0 / 5 used");
+  assert.equal(guestStart.usedPercent, 0);
+  assert.equal(guestStart.isLimitReached, false);
+  assert.equal(guestStart.label, "Guest allowance");
+
+  const guestOne = formatQuotaDisplay({
+    plan: "guest",
+    quota: { limit: 5, used: 1, reserved: 0, remaining: 4, unit: "messages" },
+  });
+  assert.equal(guestOne.shortCounterText, "1 / 5 used");
+  assert.equal(guestOne.usedPercent, 20);
+  assert.equal(guestOne.isLimitReached, false);
+
+  const guestFull = formatQuotaDisplay({
+    plan: "guest",
+    quota: { limit: 5, used: 5, reserved: 0, remaining: 0, unit: "messages" },
+  });
+  assert.equal(guestFull.shortCounterText, "5 / 5 used");
+  assert.equal(guestFull.usedPercent, 100);
+  assert.equal(guestFull.isLimitReached, true);
+  assert.equal(guestFull.label, "Guest limit reached");
+
+  const freePartial = formatQuotaDisplay({
+    plan: "free",
+    quota: { limit: 25000, used: 5000, reserved: 0, remaining: 20000, unit: "tokens" },
+  });
+  assert.equal(freePartial.shortCounterText, "5,000 / 25,000 used");
+  assert.equal(freePartial.usedPercent, 20);
+  assert.equal(freePartial.isLimitReached, false);
+  assert.equal(freePartial.label, "Free 5h quota");
+
+  const freeFull = formatQuotaDisplay({
+    plan: "free",
+    quota: { limit: 25000, used: 25000, reserved: 0, remaining: 0, unit: "tokens" },
+  });
+  assert.equal(freeFull.shortCounterText, "25,000 / 25,000 used");
+  assert.equal(freeFull.usedPercent, 100);
+  assert.equal(freeFull.isLimitReached, true);
+  assert.equal(freeFull.label, "Free 5h limit reached");
+});
+
+test("branchConversationAtMessage and duplicateConversation preserve chain cleanly with new IDs", () => {
+  const conv: Conversation = {
+    id: "orig-conv",
+    title: "Architecture Chat",
+    folderId: null,
+    modelId: "auto",
+    isPinned: true,
+    isArchived: false,
+    activeBranchByParent: {},
+    messages: [
+      { id: "m1", conversationId: "orig-conv", parentId: null, role: "user", content: "Q1", createdAt: "2026-01-01T00:00:01Z" },
+      { id: "m2", conversationId: "orig-conv", parentId: "m1", role: "assistant", content: "A1", createdAt: "2026-01-01T00:00:02Z" },
+      { id: "m3", conversationId: "orig-conv", parentId: "m2", role: "user", content: "Q2", createdAt: "2026-01-01T00:00:03Z" },
+    ],
+    lastMessageAt: "2026-01-01T00:00:03Z",
+    createdAt: "2026-01-01T00:00:01Z",
+  };
+
+  let seq = 0;
+  const branched = branchConversationAtMessage(conv, "m2", () => `id-${++seq}`);
+  assert.equal(branched.title, "Architecture Chat (Branch)");
+  assert.equal(branched.isPinned, false);
+  assert.equal(branched.messages.length, 2);
+  assert.equal(branched.messages[0].parentId, null);
+  assert.equal(branched.messages[1].parentId, branched.messages[0].id);
+
+  const dup = duplicateConversation(conv, () => `id-${++seq}`);
+  assert.equal(dup.title, "Architecture Chat (Copy)");
+  assert.equal(dup.messages.length, 3);
+  assert.notEqual(dup.id, conv.id);
+  assert.equal(dup.messages[2].parentId, dup.messages[1].id);
+});
+
+test("clampSidebarWidth and clampCanvasWidth enforce limited drag bounds and 320px minimum chat space", () => {
+  assert.equal(clampSidebarWidth(100, 1440, 0), SIDEBAR_WIDTH_BOUNDS.min);
+  assert.equal(clampSidebarWidth(500, 1440, 0), SIDEBAR_WIDTH_BOUNDS.max);
+  assert.equal(clampSidebarWidth(295.4, 1440, 0), 295);
+  // Viewport 1024 with Canvas 450px reserves 320px chat -> max sidebar 254px
+  assert.equal(clampSidebarWidth(340, 1024, 450), 254);
+
+  assert.equal(clampCanvasWidth(200, 1440, 260), CANVAS_WIDTH_BOUNDS.min);
+  assert.equal(clampCanvasWidth(950, 1440, 260), CANVAS_WIDTH_BOUNDS.max);
+  assert.equal(clampCanvasWidth(610, 1440, 260), 610);
+  // Viewport 1024 with Sidebar 260px reserves 320px chat -> max canvas 444px
+  assert.equal(clampCanvasWidth(700, 1024, 260), 444);
+});
+
+test("getDateBucket groups chats into ChatGPT date sections including Previous 30 Days", () => {
+  const now = new Date(2026, 11, 31, 15, 0, 0);
+  const daysAgo = (days: number) =>
+    new Date(2026, 11, 31 - days, 12, 0, 0).toISOString();
+
+  assert.equal(getDateBucket(daysAgo(0), now), "Today");
+  assert.equal(getDateBucket(daysAgo(1), now), "Yesterday");
+  assert.equal(getDateBucket(daysAgo(5), now), "Previous 7 Days");
+  assert.equal(getDateBucket(daysAgo(14), now), "Previous 30 Days");
+  assert.equal(getDateBucket(daysAgo(45), now), "Older");
+});
+
+test("buildAncestorChain resolves multi-level branch histories and guards against cycles", () => {
+  const tree: ChatMessage[] = [
+    { id: "u1", conversationId: "c1", parentId: null, role: "user", content: "Root prompt", createdAt: "2026-01-01T00:00:01Z" },
+    { id: "a1", conversationId: "c1", parentId: "u1", role: "assistant", content: "Reply 1", createdAt: "2026-01-01T00:00:02Z" },
+    { id: "a1_alt", conversationId: "c1", parentId: "u1", role: "assistant", content: "Reply 2", createdAt: "2026-01-01T00:00:03Z" },
+    { id: "u2", conversationId: "c1", parentId: "a1", role: "user", content: "Follow-up on A1", createdAt: "2026-01-01T00:00:04Z" },
+    { id: "u2_alt", conversationId: "c1", parentId: "a1_alt", role: "user", content: "Follow-up on A1_alt", createdAt: "2026-01-01T00:00:05Z" },
+    { id: "a2_alt", conversationId: "c1", parentId: "u2_alt", role: "assistant", content: "Deep branch reply", createdAt: "2026-01-01T00:00:06Z" },
+  ];
+
+  const mainChain = buildAncestorChain(tree, "u2");
+  assert.deepEqual(
+    mainChain.map((m) => m.id),
+    ["u1", "a1", "u2"]
+  );
+
+  const altChain = buildAncestorChain(tree, "a2_alt");
+  assert.deepEqual(
+    altChain.map((m) => m.id),
+    ["u1", "a1_alt", "u2_alt", "a2_alt"]
+  );
+
+  assert.deepEqual(buildAncestorChain(tree, null), []);
+  assert.deepEqual(buildAncestorChain(tree, "missing-id"), []);
+
+  // Cycle guard
+  const cyclic: ChatMessage[] = [
+    { id: "x1", conversationId: "c2", parentId: "x2", role: "user", content: "A", createdAt: "2026-01-01T00:00:01Z" },
+    { id: "x2", conversationId: "c2", parentId: "x1", role: "assistant", content: "B", createdAt: "2026-01-01T00:00:02Z" },
+  ];
+  const cycleSafe = buildAncestorChain(cyclic, "x2");
+  assert.equal(cycleSafe.length, 2);
+
+  // Assistant-level regeneration creates sibling under user message while user keeps 1/1
+  const regenResolved = resolveActiveBranch(tree, { u1: "a1" });
+  assert.deepEqual(
+    regenResolved.path.map((m) => m.id),
+    ["u1", "a1", "u2"]
+  );
+  assert.equal(regenResolved.siblingsByMessageId["u1"].total, 1);
+  assert.equal(regenResolved.siblingsByMessageId["a1"].index, 0);
+  assert.equal(regenResolved.siblingsByMessageId["a1"].total, 2);
+
+  const switchedRegen = resolveActiveBranch(tree, { u1: "a1_alt" });
+  assert.deepEqual(
+    switchedRegen.path.map((m) => m.id),
+    ["u1", "a1_alt", "u2_alt", "a2_alt"]
+  );
+  assert.equal(switchedRegen.siblingsByMessageId["a1_alt"].index, 1);
+  assert.equal(switchedRegen.siblingsByMessageId["a1_alt"].total, 2);
+});
+

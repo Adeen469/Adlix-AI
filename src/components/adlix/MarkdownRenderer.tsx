@@ -4,7 +4,7 @@ import React, { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import hljs from "highlight.js";
-import { Check, Copy, PanelRight } from "lucide-react";
+import { Check, Copy, Download, PanelRight, WrapText } from "lucide-react";
 import { sanitizeHref } from "@/lib/utils";
 import { platformAdapter } from "@/platform/adapter";
 
@@ -23,6 +23,7 @@ function CodeBlock({
   onOpenInCanvas?: MarkdownRendererProps["onOpenInCanvas"];
 }) {
   const [copied, setCopied] = useState(false);
+  const [wrapLines, setWrapLines] = useState(false);
 
   const highlightedHtml = useMemo(() => {
     try {
@@ -46,11 +47,35 @@ function CodeBlock({
     }
   };
 
+  const handleDownloadSnippet = () => {
+    const ext = language || "txt";
+    platformAdapter.downloadFile(`snippet.${ext}`, code, "text/plain;charset=utf-8");
+  };
+
   return (
     <div className="my-3 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--code-bg)]">
-      <div className="flex items-center justify-between bg-[var(--code-header)] px-3.5 py-2 text-xs text-[var(--muted-foreground)]">
+      <div className="flex items-center justify-between gap-2 bg-[var(--code-header)] px-3.5 py-2 text-xs text-[var(--muted-foreground)]">
         <span className="font-mono lowercase">{language || "code"}</span>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setWrapLines((v) => !v)}
+            aria-pressed={wrapLines}
+            title={wrapLines ? "Disable line wrapping" : "Wrap lines"}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors whitespace-nowrap"
+          >
+            <WrapText className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{wrapLines ? "Wrapped" : "Wrap"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadSnippet}
+            aria-label="Download code snippet"
+            title="Download snippet"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
           {onOpenInCanvas && (
             <button
               type="button"
@@ -65,7 +90,7 @@ function CodeBlock({
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors whitespace-nowrap"
             >
               <PanelRight className="h-3.5 w-3.5" />
-              Open in Canvas
+              <span className="hidden sm:inline">Canvas</span>
             </button>
           )}
           <button
@@ -87,7 +112,13 @@ function CodeBlock({
           </button>
         </div>
       </div>
-      <pre className="overflow-x-auto p-3.5 text-[13px] leading-relaxed">
+      <pre
+        className={
+          wrapLines
+            ? "overflow-x-hidden whitespace-pre-wrap break-words p-3.5 text-[13px] leading-relaxed"
+            : "overflow-x-auto p-3.5 text-[13px] leading-relaxed"
+        }
+      >
         <code
           className="font-mono"
           dangerouslySetInnerHTML={{ __html: highlightedHtml }}

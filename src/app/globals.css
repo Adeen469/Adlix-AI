@@ -14,6 +14,12 @@
   --user-bubble: #f4f4f4;
   --code-bg: #f6f8fa;
   --code-header: #ebedf0;
+  --temp-bg: #f0f4f9;
+  --temp-surface: #ffffff;
+  --temp-bubble: #e9eef6;
+  --temp-border: #d3dbe5;
+  --temp-accent: #0b57d0;
+  --temp-accent-soft: rgba(11, 87, 208, 0.12);
 }
 
 .dark {
@@ -29,6 +35,12 @@
   --user-bubble: #2f2f2f;
   --code-bg: #0d0d0d;
   --code-header: #2f2f2f;
+  --temp-bg: #131314;
+  --temp-surface: #1e1f20;
+  --temp-bubble: #282a2c;
+  --temp-border: #333537;
+  --temp-accent: #8ab4f8;
+  --temp-accent-soft: rgba(138, 180, 248, 0.14);
 }
 
 html,
@@ -148,5 +160,52 @@ pre,
   }
   .no-print {
     display: none !important;
+  }
+}
+
+@keyframes adlix-shimmer {
+  0% {
+    background-position: 200% 50%;
+  }
+  100% {
+    background-position: -200% 50%;
+  }
+}
+
+@keyframes adlix-beam-spin {
+  0% {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  100% {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+.adlix-text-shimmer {
+  background-image: linear-gradient(
+    110deg,
+    var(--muted-foreground) 35%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 65%
+  );
+  background-size: 220% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: adlix-shimmer 2.4s linear infinite;
+}
+
+.adlix-beam-ring {
+  animation: adlix-beam-spin 4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .adlix-text-shimmer,
+  .adlix-beam-ring {
+    animation: none !important;
+  }
+  .adlix-text-shimmer {
+    color: var(--muted-foreground);
+    background-image: none;
   }
 }

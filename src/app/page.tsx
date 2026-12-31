@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, MotionConfig } from "motion/react";
 import { SectionErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { ToastContainer, type ToastMessage } from "@/components/ui/Toast";
+import { TooltipProvider } from "@/components/ui/Tooltip";
 import { Sidebar } from "@/components/adlix/Sidebar";
 import { TopBar } from "@/components/adlix/TopBar";
 import { ChatViewport } from "@/components/adlix/ChatViewport";
@@ -19,10 +21,18 @@ import {
 } from "@/lib/api/client";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
+  branchConversationAtMessage,
+  buildAncestorChain,
+  CANVAS_WIDTH_BOUNDS,
+  clampCanvasWidth,
+  clampSidebarWidth,
   deriveConversationTitle,
+  duplicateConversation,
   extractExplicitMemoryCandidate,
   formatConversationMarkdown,
+  formatQuotaDisplay,
   resolveActiveBranch,
+  SIDEBAR_WIDTH_BOUNDS,
   validateImportedBundle,
 } from "@/lib/store/chatStore";
 import type {
@@ -51,11 +61,16 @@ const STORAGE_KEYS = {
   folders: "adlix_folders_v1",
   memories: "adlix_memories_v1",
   preferences: "adlix_preferences_v1",
+  sidebarOpen: "adlix_sidebar_open_v1",
+  sidebarWidth: "adlix_sidebar_width_v1",
+  canvasWidth: "adlix_canvas_width_v1",
 };
 
 export default function AdlixWorkspacePage() {
   const [hydrated, setHydrated] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_WIDTH_BOUNDS.default);
+  const [canvasWidth, setCanvasWidth] = useState<number>(CANVAS_WIDTH_BOUNDS.default);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [folders, setFolders] = useState<FolderProject[]>([]);
@@ -118,12 +133,38 @@ export default function AdlixWorkspacePage() {
     setSelectedModelId(savedPrefs.defaultModel || "auto");
     setByokCredentials(platformAdapter.listSessionByok());
     if (typeof window !== "undefined") {
-      const mq = window.matchMedia("(max-width: 767px)");
+      const vw = window.innerWidth;
+      const savedSidebarWidth = platformAdapter.readLocalJson<number>(
+        STORAGE_KEYS.sidebarWidth,
+        SIDEBAR_WIDTH_BOUNDS.default
+      );
+      const savedCanvasWidth = platformAdapter.readLocalJson<number>(
+        STORAGE_KEYS.canvasWidth,
+        CANVAS_WIDTH_BOUNDS.default
+      );
+      setSidebarWidth(clampSidebarWidth(savedSidebarWidth, vw, 0));
+      setCanvasWidth(clampCanvasWidth(savedCanvasWidth, vw, 0));
+
+      const mq = window.matchMedia("(max-width: 1023px)");
       if (mq.matches) {
         setSidebarOpen(false);
+      } else {
+        const savedSidebarOpen = platformAdapter.readLocalJson<boolean>(
+          STORAGE_KEYS.sidebarOpen,
+          true
+        );
+        setSidebarOpen(savedSidebarOpen);
       }
       const onChange = (e: MediaQueryListEvent) => {
-        if (e.matches) setSidebarOpen(false);
+        if (e.matches) {
+          setSidebarOpen(false);
+        } else {
+          const savedSidebarOpen = platformAdapter.readLocalJson<boolean>(
+            STORAGE_KEYS.sidebarOpen,
+            true
+          );
+          setSidebarOpen(savedSidebarOpen);
+        }
       };
       mq.addEventListener("change", onChange);
       setHydrated(true);
@@ -131,6 +172,26 @@ export default function AdlixWorkspacePage() {
     }
     setHydrated(true);
   }, []);
+
+  // Keep dragged sidebar/canvas widths within viewport bounds on resize or toggle
+  useEffect(() => {
+    if (!hydrated || typeof window === "undefined") return;
+    const enforceBounds = () => {
+      const vw = window.innerWidth;
+      const desktopSidebarVisible = sidebarOpen && vw >= 1024;
+      setSidebarWidth((prev) => {
+        const next = clampSidebarWidth(prev, vw, canvasOpen ? canvasWidth : 0);
+        return next === prev ? prev : next;
+      });
+      setCanvasWidth((prev) => {
+        const next = clampCanvasWidth(prev, vw, desktopSidebarVisible ? sidebarWidth : 0);
+        return next === prev ? prev : next;
+      });
+    };
+    enforceBounds();
+    window.addEventListener("resize", enforceBounds);
+    return () => window.removeEventListener("resize", enforceBounds);
+  }, [hydrated, sidebarOpen, canvasOpen, sidebarWidth, canvasWidth]);
 
   // Persist local state changes
   useEffect(() => {
@@ -152,6 +213,23 @@ export default function AdlixWorkspacePage() {
     if (!hydrated) return;
     platformAdapter.writeLocalJson(STORAGE_KEYS.preferences, preferences);
   }, [preferences, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+      platformAdapter.writeLocalJson(STORAGE_KEYS.sidebarOpen, sidebarOpen);
+    }
+  }, [sidebarOpen, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    platformAdapter.writeLocalJson(STORAGE_KEYS.sidebarWidth, sidebarWidth);
+  }, [sidebarWidth, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    platformAdapter.writeLocalJson(STORAGE_KEYS.canvasWidth, canvasWidth);
+  }, [canvasWidth, hydrated]);
 
   // Apply theme to <html>
   useEffect(() => {
@@ -321,6 +399,7 @@ export default function AdlixWorkspacePage() {
       abortControllerRef.current?.abort();
       setIsStreaming(false);
     }
+    setTemporaryChat(false);
     setActiveConversationId(null);
     setTempMessages([]);
     setTempActiveBranch({});
@@ -343,15 +422,38 @@ export default function AdlixWorkspacePage() {
       } else if (mod && e.shiftKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
         setSidebarOpen((v) => !v);
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        setCanvasOpen((v) => !v);
+      } else if (e.altKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        setTemporaryChat((v) => !v);
+        setTempMessages([]);
+        setTempActiveBranch({});
+      } else if (mod && e.key === ",") {
+        e.preventDefault();
+        setSettingsTab("general");
+        setSettingsOpen((v) => !v);
       } else if (mod && e.key === "/") {
         e.preventDefault();
         setSettingsTab("shortcuts");
         setSettingsOpen(true);
+      } else if (
+        e.key === "Escape" &&
+        sidebarOpen &&
+        !searchOpen &&
+        !authOpen &&
+        !shareOpen &&
+        !settingsOpen &&
+        typeof window !== "undefined" &&
+        window.innerWidth < 1024
+      ) {
+        setSidebarOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleNewChat]);
+  }, [handleNewChat, sidebarOpen, searchOpen, authOpen, shareOpen, settingsOpen]);
 
   const syncConversationToSupabase = useCallback(
     async (conv: Conversation, newMessages: ChatMessage[]) => {
@@ -399,27 +501,41 @@ export default function AdlixWorkspacePage() {
       existingConvId: string | null;
       turnAttachments?: LocalAttachment[];
       forceWebSearch?: boolean;
+      overrideModelId?: string;
+      regenerateFromUserMsgId?: string;
     }) => {
+      if (isStreaming) {
+        abortControllerRef.current?.abort();
+        abortControllerRef.current = null;
+        setIsStreaming(false);
+        setStreamingMessageId(null);
+      }
+
+      const isRegenerate = Boolean(opts.regenerateFromUserMsgId);
       const trimmed = opts.text.trim();
-      if (!trimmed && (!opts.turnAttachments || opts.turnAttachments.length === 0)) return;
+      if (!isRegenerate && !trimmed && (!opts.turnAttachments || opts.turnAttachments.length === 0)) {
+        return;
+      }
 
       const now = new Date().toISOString();
       const convId = temporaryChat
         ? "temp"
         : opts.existingConvId || createClientId();
 
-      const userMsgId = createClientId();
+      const userMsgId = opts.regenerateFromUserMsgId || createClientId();
       const assistantMsgId = createClientId();
 
-      const userMessage: ChatMessage = {
-        id: userMsgId,
-        conversationId: convId,
-        parentId: opts.parentId,
-        role: "user",
-        content: trimmed,
-        attachments: opts.turnAttachments,
-        createdAt: now,
-      };
+      const userMessage: ChatMessage | null = isRegenerate
+        ? null
+        : {
+            id: userMsgId,
+            conversationId: convId,
+            parentId: opts.parentId,
+            role: "user",
+            content: trimmed,
+            attachments: opts.turnAttachments,
+            createdAt: now,
+          };
 
       const assistantPlaceholder: ChatMessage = {
         id: assistantMsgId,
@@ -430,8 +546,8 @@ export default function AdlixWorkspacePage() {
         createdAt: new Date(Date.now() + 1).toISOString(),
       };
 
-      // Memory auto-extraction for non-temporary chats
-      if (!temporaryChat && preferences.memoryEnabled) {
+      // Memory auto-extraction for non-temporary new prompts
+      if (!isRegenerate && !temporaryChat && preferences.memoryEnabled) {
         const memCandidate = extractExplicitMemoryCandidate(trimmed);
         if (memCandidate) {
           const newMem: MemoryItem = {
@@ -456,19 +572,26 @@ export default function AdlixWorkspacePage() {
       // Update UI state immediately
       let historyForRequest: ChatMessage[] = [];
       let folderPrompt = "";
+      let resolvedConvForSync: Conversation | null = null;
 
       if (temporaryChat) {
-        const branchRes = resolveActiveBranch(tempMessages, {
-          ...tempActiveBranch,
-          [opts.parentId ?? "__root__"]: userMsgId,
-        });
-        historyForRequest = [...branchRes.path, userMessage];
-        setTempMessages((prev) => [...prev, userMessage, assistantPlaceholder]);
-        setTempActiveBranch((prev) => ({
-          ...prev,
-          [opts.parentId ?? "__root__"]: userMsgId,
-          [userMsgId]: assistantMsgId,
-        }));
+        if (isRegenerate) {
+          historyForRequest = buildAncestorChain(tempMessages, userMsgId);
+          setTempMessages((prev) => [...prev, assistantPlaceholder]);
+          setTempActiveBranch((prev) => ({
+            ...prev,
+            [userMsgId]: assistantMsgId,
+          }));
+        } else {
+          const ancestors = buildAncestorChain(tempMessages, opts.parentId);
+          historyForRequest = [...ancestors, userMessage!];
+          setTempMessages((prev) => [...prev, userMessage!, assistantPlaceholder]);
+          setTempActiveBranch((prev) => ({
+            ...prev,
+            [opts.parentId ?? "__root__"]: userMsgId,
+            [userMsgId]: assistantMsgId,
+          }));
+        }
       } else {
         let targetConv = conversations.find((c) => c.id === convId);
         if (!targetConv) {
@@ -492,28 +615,60 @@ export default function AdlixWorkspacePage() {
           folderPrompt = folders.find((f) => f.id === targetConv!.folderId)?.systemPrompt || "";
         }
 
-        const branchRes = resolveActiveBranch(targetConv.messages, {
-          ...targetConv.activeBranchByParent,
-          [opts.parentId ?? "__root__"]: userMsgId,
-        });
-        historyForRequest = [...branchRes.path, userMessage];
-
-        setConversations((prev) =>
-          prev.map((c) =>
-            c.id === convId
-              ? {
-                  ...c,
-                  lastMessageAt: now,
-                  activeBranchByParent: {
-                    ...c.activeBranchByParent,
-                    [opts.parentId ?? "__root__"]: userMsgId,
-                    [userMsgId]: assistantMsgId,
-                  },
-                  messages: [...c.messages, userMessage, assistantPlaceholder],
-                }
-              : c
-          )
-        );
+        if (isRegenerate) {
+          historyForRequest = buildAncestorChain(targetConv.messages, userMsgId);
+          resolvedConvForSync = {
+            ...targetConv,
+            lastMessageAt: now,
+            activeBranchByParent: {
+              ...targetConv.activeBranchByParent,
+              [userMsgId]: assistantMsgId,
+            },
+          };
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === convId
+                ? {
+                    ...c,
+                    lastMessageAt: now,
+                    activeBranchByParent: {
+                      ...c.activeBranchByParent,
+                      [userMsgId]: assistantMsgId,
+                    },
+                    messages: [...c.messages, assistantPlaceholder],
+                  }
+                : c
+            )
+          );
+        } else {
+          const ancestors = buildAncestorChain(targetConv.messages, opts.parentId);
+          historyForRequest = [...ancestors, userMessage!];
+          resolvedConvForSync = {
+            ...targetConv,
+            lastMessageAt: now,
+            activeBranchByParent: {
+              ...targetConv.activeBranchByParent,
+              [opts.parentId ?? "__root__"]: userMsgId,
+              [userMsgId]: assistantMsgId,
+            },
+          };
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === convId
+                ? {
+                    ...c,
+                    lastMessageAt: now,
+                    activeBranchByParent: {
+                      ...c.activeBranchByParent,
+                      [opts.parentId ?? "__root__"]: userMsgId,
+                      [userMsgId]: assistantMsgId,
+                    },
+                    messages: [...c.messages, userMessage!, assistantPlaceholder],
+                  }
+                : c
+            )
+          );
+        }
       }
 
       // Build combined system instructions (Custom + Folder + Memories)
@@ -574,7 +729,7 @@ export default function AdlixWorkspacePage() {
         {
           requestId: createClientId(),
           conversationId: temporaryChat ? undefined : convId,
-          modelId: selectedModelId,
+          modelId: opts.overrideModelId ?? selectedModelId,
           messages: historyForRequest.map((m) => ({
             role: m.role,
             content: m.content,
@@ -635,7 +790,7 @@ export default function AdlixWorkspacePage() {
       setStreamingMessageId(null);
       abortControllerRef.current = null;
 
-      if (!temporaryChat) {
+      if (!temporaryChat && resolvedConvForSync) {
         const finalAssistant: ChatMessage = {
           ...assistantPlaceholder,
           content: accumulatedText,
@@ -645,24 +800,14 @@ export default function AdlixWorkspacePage() {
           modelUsed: resolvedModel || undefined,
           isEstimated: resolvedEstimated,
         };
-        const latestConv = conversations.find((c) => c.id === convId) ?? {
-          id: convId,
-          title: deriveConversationTitle(trimmed || "Attachment query"),
-          folderId: activeFolderFilter,
-          modelId: selectedModelId,
-          isPinned: false,
-          isArchived: false,
-          activeBranchByParent: {},
-          messages: [],
-          lastMessageAt: now,
-          createdAt: now,
-        };
-        syncConversationToSupabase(latestConv, [userMessage, finalAssistant]);
+        const toSync = userMessage ? [userMessage, finalAssistant] : [finalAssistant];
+        syncConversationToSupabase(resolvedConvForSync, toSync);
       }
 
       refreshServerTelemetry();
     },
     [
+      isStreaming,
       temporaryChat,
       preferences,
       tempMessages,
@@ -733,20 +878,50 @@ export default function AdlixWorkspacePage() {
       text: newContent,
       parentId: targetMsg.parentId,
       existingConvId: activeConversationId,
+      turnAttachments: targetMsg.attachments,
     });
   };
 
-  const handleRegenerate = (assistantMessageId: string) => {
+  const handleRegenerate = (assistantMessageId: string, overrideModelId?: string) => {
     const idx = activeBranchView.path.findIndex((m) => m.id === assistantMessageId);
     if (idx <= 0) return;
     const parentUserMsg = activeBranchView.path[idx - 1];
     if (!parentUserMsg || parentUserMsg.role !== "user") return;
+    if (overrideModelId) {
+      setSelectedModelId(overrideModelId);
+      setSelectedByokProvider(null);
+    }
     sendPromptTurn({
       text: parentUserMsg.content,
-      parentId: parentUserMsg.parentId,
+      parentId: parentUserMsg.id,
       existingConvId: activeConversationId,
       turnAttachments: parentUserMsg.attachments,
+      overrideModelId,
+      regenerateFromUserMsgId: parentUserMsg.id,
     });
+  };
+
+  const handleBranchInNewChat = (assistantMessageId: string) => {
+    if (!activeConversation) return;
+    const branched = branchConversationAtMessage(
+      activeConversation,
+      assistantMessageId,
+      createClientId
+    );
+    setConversations((prev) => [branched, ...prev]);
+    setActiveConversationId(branched.id);
+    syncConversationToSupabase(branched, branched.messages);
+    notify("success", "Branched into a new conversation.");
+  };
+
+  const handleDuplicateConversation = (convId: string) => {
+    const target = conversations.find((c) => c.id === convId);
+    if (!target) return;
+    const copy = duplicateConversation(target, createClientId);
+    setConversations((prev) => [copy, ...prev]);
+    setActiveConversationId(copy.id);
+    syncConversationToSupabase(copy, copy.messages);
+    notify("success", "Duplicated conversation.");
   };
 
   const handleReact = (messageId: string, reaction: "like" | "dislike") => {
@@ -794,6 +969,9 @@ export default function AdlixWorkspacePage() {
         prev.map((c) => (c.id === activeConversationId ? { ...c, canvas: doc } : c))
       );
     }
+    if (typeof window !== "undefined" && window.innerWidth < 1280) {
+      setSidebarOpen(false);
+    }
     setCanvasOpen(true);
   };
 
@@ -808,14 +986,19 @@ export default function AdlixWorkspacePage() {
   };
 
   const handleToggleCanvas = () => {
-    if (!canvasOpen && !activeCanvasDoc) {
-      handleOpenInCanvas({
-        title: "Untitled document",
-        docType: "markdown",
-        language: "markdown",
-        content: "",
-      });
-      return;
+    if (!canvasOpen) {
+      if (typeof window !== "undefined" && window.innerWidth < 1280) {
+        setSidebarOpen(false);
+      }
+      if (!activeCanvasDoc) {
+        handleOpenInCanvas({
+          title: "Untitled document",
+          docType: "markdown",
+          language: "markdown",
+          content: "",
+        });
+        return;
+      }
     }
     setCanvasOpen((v) => !v);
   };
@@ -846,13 +1029,22 @@ export default function AdlixWorkspacePage() {
   );
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[var(--background)] text-[var(--foreground)]">
+    <MotionConfig reducedMotion="user">
+      <TooltipProvider delayDuration={280}>
+        <div className="flex h-screen w-full overflow-hidden bg-[var(--background)] text-[var(--foreground)]">
       {/* Error Boundary 1: Sidebar */}
       <SectionErrorBoundary sectionName="Sidebar">
         <Sidebar
           open={sidebarOpen}
+          widthPx={sidebarWidth}
+          onResizeWidth={(nextWidth) => {
+            const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+            setSidebarWidth(
+              clampSidebarWidth(nextWidth, vw, canvasOpen ? canvasWidth : 0)
+            );
+          }}
           onCloseMobile={() => {
-            if (typeof window !== "undefined" && window.innerWidth < 768) {
+            if (typeof window !== "undefined" && window.innerWidth < 1024) {
               setSidebarOpen(false);
             }
           }}
@@ -920,6 +1112,7 @@ export default function AdlixWorkspacePage() {
               prev.map((c) => (c.id === id ? { ...c, title } : c))
             )
           }
+          onDuplicateConversation={handleDuplicateConversation}
           onMoveToFolder={(id, folderId) =>
             setConversations((prev) =>
               prev.map((c) => (c.id === id ? { ...c, folderId } : c))
@@ -942,8 +1135,12 @@ export default function AdlixWorkspacePage() {
       </SectionErrorBoundary>
 
       {/* Main Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Error Boundary 2: Top Bar & Settings */}
+      <div
+        className={`flex min-w-0 flex-1 flex-col transition-colors duration-200 ${
+          temporaryChat ? "bg-[var(--temp-bg)]" : "bg-[var(--background)]"
+        }`}
+      >
+        {/* Error Boundary 2: Top Bar */}
         <SectionErrorBoundary sectionName="Top Bar & Settings">
           <TopBar
             sidebarOpen={sidebarOpen}
@@ -962,6 +1159,7 @@ export default function AdlixWorkspacePage() {
             onToggleTemporaryChat={() => {
               setTemporaryChat((v) => !v);
               setTempMessages([]);
+              setTempActiveBranch({});
             }}
             canShare={Boolean(activeConversation && activeConversation.messages.length > 0 && !temporaryChat)}
             onOpenShare={() => {
@@ -970,88 +1168,164 @@ export default function AdlixWorkspacePage() {
             }}
             canvasOpen={canvasOpen}
             onToggleCanvas={handleToggleCanvas}
-            onOpenSettings={() => {
-              setSettingsTab("general");
-              setSettingsOpen(true);
-            }}
             onOpenAuth={() => setAuthOpen(true)}
           />
         </SectionErrorBoundary>
 
         {/* Split Workspace: Chat + Canvas */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <main className="flex min-w-0 flex-1 flex-col">
-            {/* Error Boundary 3: Chat Stream */}
-            <SectionErrorBoundary sectionName="Chat Viewport">
-              <ChatViewport
-                messages={activeBranchView.path}
-                siblingsByMessageId={activeBranchView.siblingsByMessageId}
-                isStreaming={isStreaming}
-                streamingMessageId={streamingMessageId}
-                temporaryChat={temporaryChat}
-                onSelectBranch={handleSelectBranch}
-                onEditMessage={handleEditMessage}
-                onRegenerate={handleRegenerate}
-                onReact={handleReact}
-                onOpenInCanvas={handleOpenInCanvas}
-                onQuickPrompt={(q, enableSearch) => {
-                  const last = activeBranchView.path[activeBranchView.path.length - 1];
-                  if (enableSearch) setWebSearchEnabled(true);
-                  sendPromptTurn({
-                    text: q,
-                    parentId: last?.id ?? null,
-                    existingConvId: activeConversationId,
-                    forceWebSearch: enableSearch,
-                  });
-                }}
-              />
-            </SectionErrorBoundary>
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            {(() => {
+              const isEmpty = activeBranchView.path.length === 0;
+              const guestLimitBanner =
+                usage?.plan === "guest" &&
+                formatQuotaDisplay(usage).isLimitReached &&
+                !selectedByokProvider ? (
+                  <div
+                    role="status"
+                    className={`no-print mx-auto flex w-full flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs ${
+                      isEmpty ? "max-w-2xl" : "mb-2 max-w-3xl"
+                    }`}
+                  >
+                    <div className="text-[var(--foreground)]">
+                      <span className="font-semibold text-amber-500">Guest limit reached</span>{" "}
+                      <span className="text-[var(--muted-foreground)]">
+                        ({formatQuotaDisplay(usage).shortCounterText}). Log in free or add your own API key (BYOK) to continue.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAuthOpen(true)}
+                        className="rounded-lg bg-[#10a37f] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0e906f] transition-colors"
+                      >
+                        Log in
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsTab("providers");
+                          setSettingsOpen(true);
+                        }}
+                        className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors"
+                      >
+                        Add API key (BYOK)
+                      </button>
+                    </div>
+                  </div>
+                ) : null;
 
-            {/* Error Boundary 4: Prompt Composer */}
-            <SectionErrorBoundary sectionName="Prompt Composer">
-              <PromptComposer
-                value={prompt}
-                onChange={setPrompt}
-                onSubmit={handleSubmitComposer}
-                onStop={handleStopStreaming}
-                isStreaming={isStreaming}
-                webSearchEnabled={webSearchEnabled}
-                onToggleWebSearch={() => setWebSearchEnabled((v) => !v)}
-                canvasOpen={canvasOpen}
-                onToggleCanvas={handleToggleCanvas}
-                attachments={attachments}
-                onAddAttachments={(files) => setAttachments((prev) => [...prev, ...files])}
-                onRemoveAttachment={(id) =>
-                  setAttachments((prev) => prev.filter((a) => a.id !== id))
-                }
-                isSignedIn={Boolean(userId)}
-                hasByok={byokCredentials.length > 0}
-                onRequireSignInForAttachments={() => {
-                  notify("info", "Sign in free to upload cloud attachments or add a BYOK key.");
-                  setAuthOpen(true);
-                }}
-                onNotifyError={(msg) => notify("error", msg)}
-              />
-            </SectionErrorBoundary>
+              const composerNode = (
+                <SectionErrorBoundary sectionName="Prompt Composer">
+                  <PromptComposer
+                    value={prompt}
+                    onChange={setPrompt}
+                    onSubmit={handleSubmitComposer}
+                    onStop={handleStopStreaming}
+                    isStreaming={isStreaming}
+                    webSearchEnabled={webSearchEnabled}
+                    onToggleWebSearch={() => setWebSearchEnabled((v) => !v)}
+                    canvasOpen={canvasOpen}
+                    onToggleCanvas={handleToggleCanvas}
+                    temporaryChat={temporaryChat}
+                    onToggleTemporaryChat={() => {
+                      setTemporaryChat((v) => !v);
+                      setTempMessages([]);
+                      setTempActiveBranch({});
+                    }}
+                    onNewChat={handleNewChat}
+                    embedded={isEmpty}
+                    attachments={attachments}
+                    onAddAttachments={(files) => setAttachments((prev) => [...prev, ...files])}
+                    onRemoveAttachment={(id) =>
+                      setAttachments((prev) => prev.filter((a) => a.id !== id))
+                    }
+                    isSignedIn={Boolean(userId)}
+                    hasByok={byokCredentials.length > 0}
+                    onRequireSignInForAttachments={() => {
+                      notify("info", "Sign in free to upload cloud attachments or add a BYOK key.");
+                      setAuthOpen(true);
+                    }}
+                    onNotifyError={(msg) => notify("error", msg)}
+                  />
+                </SectionErrorBoundary>
+              );
+
+              return (
+                <>
+                  {/* Error Boundary 3: Chat Stream */}
+                  <SectionErrorBoundary sectionName="Chat Viewport">
+                    <ChatViewport
+                      messages={activeBranchView.path}
+                      siblingsByMessageId={activeBranchView.siblingsByMessageId}
+                      isStreaming={isStreaming}
+                      streamingMessageId={streamingMessageId}
+                      temporaryChat={temporaryChat}
+                      isSignedIn={Boolean(userId)}
+                      models={models}
+                      composerSlot={isEmpty ? composerNode : undefined}
+                      bannerSlot={isEmpty ? guestLimitBanner : undefined}
+                      onSelectBranch={handleSelectBranch}
+                      onEditMessage={handleEditMessage}
+                      onRegenerate={handleRegenerate}
+                      onReact={handleReact}
+                      onBranchInNewChat={handleBranchInNewChat}
+                      onClearTemporaryChat={() => {
+                        setTempMessages([]);
+                        setTempActiveBranch({});
+                      }}
+                      onExitTemporaryChat={() => {
+                        setTemporaryChat(false);
+                        setTempMessages([]);
+                        setTempActiveBranch({});
+                      }}
+                      onOpenInCanvas={handleOpenInCanvas}
+                      onQuickPrompt={(q, enableSearch) => {
+                        const last = activeBranchView.path[activeBranchView.path.length - 1];
+                        if (enableSearch) setWebSearchEnabled(true);
+                        sendPromptTurn({
+                          text: q,
+                          parentId: last?.id ?? null,
+                          existingConvId: activeConversationId,
+                          forceWebSearch: enableSearch,
+                        });
+                      }}
+                    />
+                  </SectionErrorBoundary>
+
+                  {!isEmpty && guestLimitBanner}
+                  {!isEmpty && composerNode}
+                </>
+              );
+            })()}
           </main>
 
-          {canvasOpen && activeCanvasDoc && (
-            <SectionErrorBoundary sectionName="Canvas Editor">
-              <CanvasPanel
-                doc={activeCanvasDoc}
-                onUpdateDoc={handleUpdateCanvasDoc}
-                onClose={() => setCanvasOpen(false)}
-                onAskAiToRefine={(instruction, content) => {
-                  const last = activeBranchView.path[activeBranchView.path.length - 1];
-                  sendPromptTurn({
-                    text: `${instruction}\n\n\`\`\`${activeCanvasDoc.language || "markdown"}\n${content}\n\`\`\``,
-                    parentId: last?.id ?? null,
-                    existingConvId: activeConversationId,
-                  });
-                }}
-              />
-            </SectionErrorBoundary>
-          )}
+          <AnimatePresence initial={false}>
+            {canvasOpen && activeCanvasDoc && (
+              <SectionErrorBoundary sectionName="Canvas Editor">
+                <CanvasPanel
+                  doc={activeCanvasDoc}
+                  widthPx={canvasWidth}
+                  onResizeWidth={(nextWidth) => {
+                    const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+                    const reservedSidebar =
+                      sidebarOpen && vw >= 1024 ? sidebarWidth : 0;
+                    setCanvasWidth(clampCanvasWidth(nextWidth, vw, reservedSidebar));
+                  }}
+                  onUpdateDoc={handleUpdateCanvasDoc}
+                  onClose={() => setCanvasOpen(false)}
+                  onAskAiToRefine={(instruction, content) => {
+                    const last = activeBranchView.path[activeBranchView.path.length - 1];
+                    sendPromptTurn({
+                      text: `${instruction}\n\n\`\`\`${activeCanvasDoc.language || "markdown"}\n${content}\n\`\`\``,
+                      parentId: last?.id ?? null,
+                      existingConvId: activeConversationId,
+                    });
+                  }}
+                />
+              </SectionErrorBoundary>
+            )}
+          </AnimatePresence>
         </div>
       </div>
 
@@ -1185,6 +1459,7 @@ export default function AdlixWorkspacePage() {
           }
         }}
         userEmail={userEmail}
+        onOpenAuth={() => setAuthOpen(true)}
         onSignOut={async () => {
           const sb = getSupabaseBrowserClient();
           if (sb) await sb.auth.signOut();
@@ -1195,10 +1470,12 @@ export default function AdlixWorkspacePage() {
         }}
       />
 
-      <ToastContainer
-        toasts={toasts}
-        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
-      />
-    </div>
+          <ToastContainer
+            toasts={toasts}
+            onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+          />
+        </div>
+      </TooltipProvider>
+    </MotionConfig>
   );
 }

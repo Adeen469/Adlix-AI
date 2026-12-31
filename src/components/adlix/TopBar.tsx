@@ -7,14 +7,15 @@ import {
   MessageSquareDashed,
   PanelLeft,
   PanelRight,
-  Settings,
   Share,
   SquarePen,
   Check,
   KeyRound,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import type { ModelCatalogItem } from "@/shared/contracts";
 import type { ByokCredential } from "@/platform/adapter";
+import { ActionTooltip } from "@/components/ui/Tooltip";
 import { cn } from "@/lib/utils";
 
 interface TopBarProps {
@@ -33,7 +34,6 @@ interface TopBarProps {
   onOpenShare: () => void;
   canvasOpen: boolean;
   onToggleCanvas: () => void;
-  onOpenSettings: () => void;
   onOpenAuth: () => void;
 }
 
@@ -53,7 +53,6 @@ export function TopBar({
   onOpenShare,
   canvasOpen,
   onToggleCanvas,
-  onOpenSettings,
   onOpenAuth,
 }: TopBarProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -81,24 +80,26 @@ export function TopBar({
       <div className="flex min-w-0 items-center gap-1.5">
         {!sidebarOpen && (
           <>
-            <button
-              type="button"
-              onClick={onToggleSidebar}
-              aria-label="Open sidebar"
-              title="Open sidebar (Ctrl+Shift+S)"
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
-            >
-              <PanelLeft className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              onClick={onNewChat}
-              aria-label="New chat"
-              title="New chat (Ctrl+Shift+O)"
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
-            >
-              <SquarePen className="h-5 w-5" />
-            </button>
+            <ActionTooltip label="Open sidebar" shortcut="Ctrl+Shift+S">
+              <button
+                type="button"
+                onClick={onToggleSidebar}
+                aria-label="Open sidebar"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+              >
+                <PanelLeft className="h-5 w-5" />
+              </button>
+            </ActionTooltip>
+            <ActionTooltip label="New chat" shortcut="Ctrl+Shift+O">
+              <button
+                type="button"
+                onClick={onNewChat}
+                aria-label="New chat"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+              >
+                <SquarePen className="h-5 w-5" />
+              </button>
+            </ActionTooltip>
           </>
         )}
 
@@ -112,14 +113,26 @@ export function TopBar({
             className="flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-sm font-semibold text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors whitespace-nowrap"
           >
             <span className="font-display text-[15px] tracking-tight">Adlix</span>
-            <span className="text-xs font-normal text-[var(--muted-foreground)] truncate max-w-[160px]">
+            <span className="text-xs font-normal text-[var(--muted-foreground)] truncate max-w-[92px] sm:max-w-[160px]">
               {activeLabel}
             </span>
-            <ChevronDown className="h-3.5 w-3.5 text-[var(--muted-foreground)] shrink-0" />
+            <ChevronDown
+              className={cn(
+                "h-3.5 w-3.5 text-[var(--muted-foreground)] shrink-0 transition-transform duration-150",
+                dropdownOpen && "rotate-180"
+              )}
+            />
           </button>
 
-          {dropdownOpen && (
-            <div className="absolute left-0 top-full z-40 mt-1.5 w-80 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--background)] p-1.5 shadow-2xl">
+          <AnimatePresence>
+            {dropdownOpen && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: -4 }}
+                transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
+                className="absolute left-0 top-full z-40 mt-1.5 w-[min(20rem,calc(100vw-1.5rem))] origin-top-left overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--background)] p-1.5 shadow-2xl"
+              >
               <div className="px-2.5 py-1.5 text-[11px] font-medium text-[var(--muted-foreground)]">
                 Free Tier Models
               </div>
@@ -202,67 +215,60 @@ export function TopBar({
                   })}
                 </>
               )}
-            </div>
-          )}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
 
-      {/* Right: Temporary Chat, Share, Canvas, Settings */}
-      <div className="flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          onClick={onToggleTemporaryChat}
-          aria-pressed={temporaryChat}
-          title="Temporary chat (excluded from history and memory)"
-          className={cn(
-            "inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0",
-            temporaryChat
-              ? "border border-dashed border-[#10a37f] bg-[#10a37f]/10 text-[#10a37f]"
-              : "text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
-          )}
-        >
-          <MessageSquareDashed className="h-4 w-4" />
-          <span className="hidden sm:inline">Temporary</span>
-        </button>
-
-        {canShare && (
+      {/* Right: Icon-only Temporary Chat, Share (when active), Canvas */}
+      <div className="flex shrink-0 items-center gap-1">
+        <ActionTooltip label="Temporary chat" shortcut="Alt+T">
           <button
             type="button"
-            onClick={onOpenShare}
-            aria-label="Share chat"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] px-2.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors whitespace-nowrap shrink-0"
+            onClick={onToggleTemporaryChat}
+            aria-pressed={temporaryChat}
+            aria-label="Temporary chat"
+            className={cn(
+              "flex h-8 w-8 items-center justify-center rounded-lg transition-colors shrink-0",
+              temporaryChat
+                ? "border border-dashed border-[var(--temp-accent)] bg-[var(--temp-accent-soft)] text-[var(--temp-accent)]"
+                : "text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+            )}
           >
-            <Share className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Share</span>
+            <MessageSquareDashed className="h-4 w-4" />
           </button>
+        </ActionTooltip>
+
+        {canShare && (
+          <ActionTooltip label="Share chat">
+            <button
+              type="button"
+              onClick={onOpenShare}
+              aria-label="Share chat"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors shrink-0"
+            >
+              <Share className="h-4 w-4" />
+            </button>
+          </ActionTooltip>
         )}
 
-        <button
-          type="button"
-          onClick={onToggleCanvas}
-          aria-pressed={canvasOpen}
-          aria-label="Toggle Canvas panel"
-          title="Canvas editor"
-          className={cn(
-            "inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0",
-            canvasOpen
-              ? "bg-[var(--surface-elevated)] text-[var(--foreground)]"
-              : "text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
-          )}
-        >
-          <PanelRight className="h-4 w-4" />
-          <span className="hidden md:inline">Canvas</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          aria-label="Open Settings"
-          title="Settings"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors shrink-0"
-        >
-          <Settings className="h-4 w-4" />
-        </button>
+        <ActionTooltip label="Canvas editor" shortcut="Ctrl+Shift+C">
+          <button
+            type="button"
+            onClick={onToggleCanvas}
+            aria-pressed={canvasOpen}
+            aria-label="Toggle Canvas panel"
+            className={cn(
+              "flex h-8 w-8 items-center justify-center rounded-lg transition-colors shrink-0",
+              canvasOpen
+                ? "bg-[var(--surface-elevated)] text-[var(--foreground)]"
+                : "text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+            )}
+          >
+            <PanelRight className="h-4 w-4" />
+          </button>
+        </ActionTooltip>
       </div>
     </header>
   );
