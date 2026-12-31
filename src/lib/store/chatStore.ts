@@ -320,3 +320,89 @@ export function clampCanvasWidth(
   const upper = Math.min(CANVAS_WIDTH_BOUNDS.max, availableMax);
   return Math.round(Math.max(CANVAS_WIDTH_BOUNDS.min, Math.min(upper, proposedWidth)));
 }
+
+export type SidebarHistoryViewState = "list" | "skeleton" | "empty";
+
+export function computeSidebarHistoryViewState(params: {
+  hydrated: boolean;
+  hasInitialLoadFinished: boolean;
+  isCloudSyncing: boolean;
+  totalCount: number;
+  visibleCount: number;
+}): SidebarHistoryViewState {
+  if (params.visibleCount > 0) return "list";
+  if (!params.hydrated) return "skeleton";
+  if (!params.hasInitialLoadFinished) return "skeleton";
+  if (params.isCloudSyncing && params.totalCount === 0) return "skeleton";
+  return "empty";
+}
+
+export interface PendingConversationOps {
+  upserted: Map<string, Conversation>;
+  renamedTitles: Map<string, string>;
+  deletedIds: Set<string>;
+}
+
+export function createPendingConversationOps(): PendingConversationOps {
+  return {
+    upserted: new Map(),
+    renamedTitles: new Map(),
+    deletedIds: new Set(),
+  };
+}
+
+export function reconcileCloudConversations(
+  cloudConversations: Conversation[],
+  pending: PendingConversationOps
+): Conversation[] {
+  const resultMap = new Map<string, Conversation>();
+  for (const conv of cloudConversations) {
+    if (pending.deletedIds.has(conv.id)) continue;
+    const renamed = pending.renamedTitles.get(conv.id);
+    resultMap.set(conv.id, renamed !== undefined ? { ...conv, title: renamed } : conv);
+  }
+  for (const [id, localConv] of pending.upserted.entries()) {
+    if (pending.deletedIds.has(id)) continue;
+    const renamed = pending.renamedTitles.get(id);
+    const existing = resultMap.get(id);
+    if (!existing) {
+      resultMap.set(id, renamed !== undefined ? { ...localConv, title: renamed } : localConv);
+    } else if (localConv.lastMessageAt >= existing.lastMessageAt) {
+      resultMap.set(id, {
+        ...localConv,
+        title: renamed !== undefined ? renamed : localConv.title,
+      });
+    }
+  }
+  return Array.from(resultMap.values()).sort((a, b) =>
+    b.lastMessageAt.localeCompare(a.lastMessageAt)
+  );
+}
+
+export function areConversationsEqual(a: Conversation[], b: Conversation[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const ca = a[i];
+    const cb = b[i];
+    if (
+      ca.id !== cb.id ||
+      ca.title !== cb.title ||
+      ca.folderId !== cb.folderId ||
+      ca.isPinned !== cb.isPinned ||
+      ca.isArchived !== cb.isArchived ||
+      ca.lastMessageAt !== cb.lastMessageAt ||
+      ca.messages.length !== cb.messages.length ||
+      (ca.canvas?.updatedAt ?? null) !== (cb.canvas?.updatedAt ?? null)
+    ) {
+      return false;
+    }
+    const lastA = ca.messages[ca.messages.length - 1];
+    const lastB = cb.messages[cb.messages.length - 1];
+    if (lastA?.id !== lastB?.id || lastA?.content !== lastB?.content) {
+      return false;
+    }
+  }
+  return true;
+}
+

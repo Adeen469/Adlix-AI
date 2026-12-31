@@ -9,17 +9,68 @@ export interface RateLimiterLike {
 }
 
 export interface Env {
-  SUPABASE_URL: string;
-  SUPABASE_ANON_KEY: string;
-  SUPABASE_SERVICE_ROLE_KEY: string;
+  SUPABASE_URL?: string;
+  SUPABASE_ANON_KEY?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
   GROQ_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
   GEMINI_API_KEY?: string;
   TAVILY_API_KEY?: string;
-  GUEST_IP_HASH_SECRET: string;
-  ALLOWED_ORIGINS: string;
-  ADLIX_CACHE_KV: KVNamespaceLike;
+  GUEST_IP_HASH_SECRET?: string;
+  ALLOWED_ORIGINS?: string;
+  ADLIX_CACHE_KV?: KVNamespaceLike;
   RATE_LIMITER?: RateLimiterLike;
+}
+
+const FALLBACK_GUEST_IP_HASH_SECRET = "adlix-internal-guest-ip-hmac-fallback-v1";
+
+export const REQUIRED_HEALTH_ENV_VARS = [
+  "GROQ_API_KEY",
+  "OPENROUTER_API_KEY",
+  "GEMINI_API_KEY",
+  "TAVILY_API_KEY",
+  "GUEST_IP_HASH_SECRET",
+  "SUPABASE_URL",
+  "SUPABASE_ANON_KEY",
+  "SUPABASE_SERVICE_ROLE_KEY",
+] as const;
+
+export function resolveGuestIpHashSecret(env?: Partial<Env> | null): string {
+  if (typeof env?.GUEST_IP_HASH_SECRET === "string" && env.GUEST_IP_HASH_SECRET.trim().length > 0) {
+    return env.GUEST_IP_HASH_SECRET;
+  }
+  if (
+    typeof env?.SUPABASE_SERVICE_ROLE_KEY === "string" &&
+    env.SUPABASE_SERVICE_ROLE_KEY.trim().length > 0
+  ) {
+    return env.SUPABASE_SERVICE_ROLE_KEY;
+  }
+  return FALLBACK_GUEST_IP_HASH_SECRET;
+}
+
+export function getEnvHealthReport(env?: Partial<Env> | null): {
+  present: string[];
+  missing: string[];
+  status: Record<string, "present" | "missing">;
+} {
+  const envRecord = (env ?? {}) as Record<string, unknown>;
+  const present: string[] = [];
+  const missing: string[] = [];
+  const status: Record<string, "present" | "missing"> = {};
+
+  for (const name of REQUIRED_HEALTH_ENV_VARS) {
+    const val = envRecord[name];
+    const isPresent = typeof val === "string" && val.trim().length > 0;
+    if (isPresent) {
+      present.push(name);
+      status[name] = "present";
+    } else {
+      missing.push(name);
+      status[name] = "missing";
+    }
+  }
+
+  return { present, missing, status };
 }
 
 const DEPRECATED_MODELS = new Set([
@@ -35,8 +86,8 @@ const DEPRECATED_MODELS = new Set([
   "gemini-2.0-pro",
 ]);
 
-function corsHeaders(origin: string | null, env: Env): Record<string, string> {
-  const allowed = (env.ALLOWED_ORIGINS || "")
+function corsHeaders(origin: string | null, env?: Partial<Env> | null): Record<string, string> {
+  const allowed = (env?.ALLOWED_ORIGINS || "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
@@ -52,9 +103,13 @@ function corsHeaders(origin: string | null, env: Env): Record<string, string> {
 
 async function hmacSha256Hex(secret: string, value: string): Promise<string> {
   const enc = new TextEncoder();
+  const effectiveSecret =
+    typeof secret === "string" && secret.trim().length > 0
+      ? secret
+      : FALLBACK_GUEST_IP_HASH_SECRET;
   const key = await crypto.subtle.importKey(
     "raw",
-    enc.encode(secret),
+    enc.encode(effectiveSecret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"]
@@ -81,12 +136,13 @@ function normalizeIp(raw: string): string {
 }
 
 async function supabaseRpc(env: Env, fn: string, params: Record<string, unknown>) {
+  const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || "";
   const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/${fn}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+      apikey: serviceKey,
+      Authorization: `Bearer ${serviceKey}`,
     },
     body: JSON.stringify(params),
   });
@@ -98,6 +154,7 @@ async function supabaseRpc(env: Env, fn: string, params: Record<string, unknown>
 
 async function verifySupabaseJwt(env: Env, authHeader: string | null): Promise<string | null> {
   if (!authHeader?.startsWith("Bearer ")) return null;
+  if (!env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) return null;
   const token = authHeader.slice(7).trim();
   if (!token) return null;
   const res = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
@@ -113,28 +170,50 @@ async function verifySupabaseJwt(env: Env, authHeader: string | null): Promise<s
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-    const origin = request.headers.get("Origin");
-    const cors = corsHeaders(origin, env);
+    let cors: Record<string, string> = {};
+    try {
+      const origin = request.headers.get("Origin");
+      cors = corsHeaders(origin, env);
+      const url = new URL(request.url);
 
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: cors });
-    }
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: cors });
+      }
 
-    const rawIp = request.headers.get("CF-Connecting-IP") || "127.0.0.1";
-    const ipHash = await hmacSha256Hex(env.GUEST_IP_HASH_SECRET, normalizeIp(rawIp));
-
-    if (env.RATE_LIMITER && (url.pathname === "/api/v1/chat" || url.pathname === "/api/v1/search")) {
-      const { success } = await env.RATE_LIMITER.limit({ key: ipHash });
-      if (!success) {
+      // GET /api/v1/health
+      if (request.method === "GET" && url.pathname === "/api/v1/health") {
         return new Response(
-          JSON.stringify({ code: "RATE_LIMITED", message: "Too many requests. Slow down briefly." }),
-          { status: 429, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+          JSON.stringify({
+            ok: true,
+            service: "adlix-api",
+            timestamp: new Date().toISOString(),
+            env: getEnvHealthReport(env),
+          }),
+          {
+            status: 200,
+            headers: {
+              ...cors,
+              "Content-Type": "application/json",
+              "Cache-Control": "no-store",
+            },
+          }
         );
       }
-    }
 
-    const userId = await verifySupabaseJwt(env, request.headers.get("Authorization"));
+      const rawIp = request.headers.get("CF-Connecting-IP") || "127.0.0.1";
+      const ipHash = await hmacSha256Hex(resolveGuestIpHashSecret(env), normalizeIp(rawIp));
+
+      if (env.RATE_LIMITER && (url.pathname === "/api/v1/chat" || url.pathname === "/api/v1/search")) {
+        const { success } = await env.RATE_LIMITER.limit({ key: ipHash });
+        if (!success) {
+          return new Response(
+            JSON.stringify({ code: "RATE_LIMITED", message: "Too many requests. Slow down briefly." }),
+            { status: 429, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+          );
+        }
+      }
+
+      const userId = await verifySupabaseJwt(env, request.headers.get("Authorization"));
 
     // GET /api/v1/usage
     if (request.method === "GET" && url.pathname === "/api/v1/usage") {
@@ -265,12 +344,13 @@ export default {
           headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "public, max-age=300" },
         });
       }
+      const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || "";
       const res = await fetch(
         `${env.SUPABASE_URL}/rest/v1/shared_chats?token_hash=eq.${tokenHash}&is_active=eq.true&select=title,created_at,snapshot_messages`,
         {
           headers: {
-            apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-            Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
           },
         }
       );
@@ -471,9 +551,36 @@ export default {
       });
     }
 
-    return new Response(JSON.stringify({ code: "NOT_FOUND", message: "Route not found" }), {
-      status: 404,
-      headers: { ...cors, "Content-Type": "application/json" },
-    });
+      return new Response(JSON.stringify({ code: "NOT_FOUND", message: "Route not found" }), {
+        status: 404,
+        headers: { ...cors, "Content-Type": "application/json" },
+      });
+    } catch (err) {
+      if (Object.keys(cors).length === 0) {
+        try {
+          cors = corsHeaders(request?.headers?.get?.("Origin") ?? null, env);
+        } catch {
+          cors = {
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type, Authorization",
+            Vary: "Origin",
+          };
+        }
+      }
+      return new Response(
+        JSON.stringify({
+          code: "INTERNAL_ERROR",
+          message: err instanceof Error ? err.message : "Internal server error",
+        }),
+        {
+          status: 500,
+          headers: {
+            ...cors,
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+          },
+        }
+      );
+    }
   },
 };

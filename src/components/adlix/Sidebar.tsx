@@ -29,9 +29,16 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type { Conversation, FolderProject } from "@/lib/store/types";
-import { formatQuotaDisplay, SIDEBAR_WIDTH_BOUNDS } from "@/lib/store/chatStore";
+import {
+  formatQuotaDisplay,
+  SIDEBAR_WIDTH_BOUNDS,
+  type SidebarHistoryViewState,
+} from "@/lib/store/chatStore";
 import type { UsageSummary } from "@/shared/contracts";
 import { cn, getDateBucket, type DateBucket } from "@/lib/utils";
+import { AdlixMark } from "./AdlixLogo";
+
+export { AdlixMark };
 
 interface SidebarProps {
   open: boolean;
@@ -40,6 +47,7 @@ interface SidebarProps {
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
   conversations: Conversation[];
+  historyViewState?: SidebarHistoryViewState;
   activeConversationId: string | null;
   onSelectConversation: (id: string) => void;
   onNewChat: () => void;
@@ -67,24 +75,6 @@ interface SidebarProps {
   onSignOut: () => Promise<void> | void;
 }
 
-export function AdlixMark({ className = "h-5 w-5" }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      aria-hidden="true"
-    >
-      <path d="M12 3L4 19h4.2l1.6-3.5h4.4L15.8 19H20L12 3z" />
-      <path d="M10.7 12.2L12 9.2l1.3 3" />
-    </svg>
-  );
-}
-
 export function Sidebar({
   open,
   widthPx = SIDEBAR_WIDTH_BOUNDS.default,
@@ -92,6 +82,7 @@ export function Sidebar({
   onCloseMobile,
   onCollapseDesktop,
   conversations,
+  historyViewState,
   activeConversationId,
   onSelectConversation,
   onNewChat,
@@ -758,9 +749,34 @@ export function Sidebar({
           })}
 
           {visibleChats.length === 0 && (
-            <div className="px-2.5 py-6 text-center text-xs text-[var(--muted-foreground)]">
-              No chats yet. Start a conversation below.
-            </div>
+            historyViewState === "skeleton" ? (
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Loading chat history"
+                data-testid="sidebar-history-skeleton"
+                className="space-y-1.5 px-1 py-1.5"
+              >
+                {[78, 62, 86, 54, 72, 66].map((widthPct, idx) => (
+                  <div
+                    key={idx}
+                    className="flex h-8.5 items-center rounded-lg px-2.5"
+                  >
+                    <div
+                      className="h-3.5 animate-pulse rounded-md bg-[var(--surface-elevated)]"
+                      style={{ width: `${widthPct}%` }}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div
+                data-testid="sidebar-history-empty"
+                className="px-2.5 py-6 text-center text-xs text-[var(--muted-foreground)]"
+              >
+                No chats yet. Start a conversation below.
+              </div>
+            )
           )}
         </div>
 

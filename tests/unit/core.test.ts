@@ -11,15 +11,19 @@ import {
   validateExternalEndpointUrl,
 } from "../../src/server/security/ssrf";
 import {
+  areConversationsEqual,
   branchConversationAtMessage,
   buildAncestorChain,
   CANVAS_WIDTH_BOUNDS,
   clampCanvasWidth,
   clampSidebarWidth,
+  computeSidebarHistoryViewState,
+  createPendingConversationOps,
   duplicateConversation,
   extractExplicitMemoryCandidate,
   formatConversationMarkdown,
   formatQuotaDisplay,
+  reconcileCloudConversations,
   resolveActiveBranch,
   SIDEBAR_WIDTH_BOUNDS,
 } from "../../src/lib/store/chatStore";
@@ -476,5 +480,101 @@ test("mergeCloudAndGuestWorkspace migrates guest chats with valid UUIDs and pare
   assert.equal(sorted[0].id, "m-user");
   assert.equal(sorted[1].id, "m-assistant");
 });
+
+test("computeSidebarHistoryViewState shows cached list immediately, skeletons only on initial empty load, and empty state after load finishes", () => {
+  // Cached chats present -> always list even while cloud sync is running
+  assert.equal(
+    computeSidebarHistoryViewState({
+      hydrated: true,
+      hasInitialLoadFinished: false,
+      isCloudSyncing: true,
+      totalCount: 3,
+      visibleCount: 3,
+    }),
+    "list"
+  );
+
+  // Pre-hydration or first load with 0 cached chats -> skeleton (never flashes empty state)
+  assert.equal(
+    computeSidebarHistoryViewState({
+      hydrated: false,
+      hasInitialLoadFinished: false,
+      isCloudSyncing: false,
+      totalCount: 0,
+      visibleCount: 0,
+    }),
+    "skeleton"
+  );
+  assert.equal(
+    computeSidebarHistoryViewState({
+      hydrated: true,
+      hasInitialLoadFinished: false,
+      isCloudSyncing: true,
+      totalCount: 0,
+      visibleCount: 0,
+    }),
+    "skeleton"
+  );
+
+  // Guest (zero network wait -> hasInitialLoadFinished=true immediately) with no chats -> empty state
+  assert.equal(
+    computeSidebarHistoryViewState({
+      hydrated: true,
+      hasInitialLoadFinished: true,
+      isCloudSyncing: false,
+      totalCount: 0,
+      visibleCount: 0,
+    }),
+    "empty"
+  );
+});
+
+test("reconcileCloudConversations and areConversationsEqual preserve in-flight create/rename/delete during background sync", () => {
+  const convA: Conversation = {
+    id: "a",
+    title: "Original A",
+    folderId: null,
+    modelId: "auto",
+    isPinned: false,
+    isArchived: false,
+    activeBranchByParent: {},
+    messages: [],
+    lastMessageAt: "2026-12-31T08:00:00Z",
+    createdAt: "2026-12-31T08:00:00Z",
+  };
+  const convB: Conversation = {
+    ...convA,
+    id: "b",
+    title: "Chat B",
+    lastMessageAt: "2026-12-31T09:00:00Z",
+  };
+  const convNewLocal: Conversation = {
+    ...convA,
+    id: "c-local",
+    title: "Created While Syncing",
+    lastMessageAt: "2026-12-31T10:00:00Z",
+  };
+
+  assert.equal(areConversationsEqual([convA, convB], [{ ...convA }, { ...convB }]), true);
+  assert.equal(
+    areConversationsEqual([convA, convB], [{ ...convA, title: "Renamed A" }, convB]),
+    false
+  );
+
+  const pending = createPendingConversationOps();
+  pending.renamedTitles.set("a", "Renamed A");
+  pending.deletedIds.add("b");
+  pending.upserted.set("c-local", convNewLocal);
+
+  const reconciled = reconcileCloudConversations([convB, convA], pending);
+  assert.deepEqual(
+    reconciled.map((c) => ({ id: c.id, title: c.title })),
+    [
+      { id: "c-local", title: "Created While Syncing" },
+      { id: "a", title: "Renamed A" },
+    ]
+  );
+});
+
 
 
