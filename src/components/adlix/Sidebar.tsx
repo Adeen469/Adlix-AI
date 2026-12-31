@@ -21,6 +21,9 @@ import {
   Trash2,
   KeyRound,
   LogIn,
+  LogOut,
+  Gauge,
+  ChevronsUpDown,
   User as UserIcon,
   X,
 } from "lucide-react";
@@ -57,8 +60,11 @@ interface SidebarProps {
   onShareConversation: (id: string) => void;
   usage: UsageSummary | null;
   userEmail: string | null;
+  userDisplayName?: string | null;
+  userAvatarUrl?: string | null;
   onOpenAuth: () => void;
   onOpenSettings: (tab?: string) => void;
+  onSignOut: () => Promise<void> | void;
 }
 
 export function AdlixMark({ className = "h-5 w-5" }: { className?: string }) {
@@ -106,12 +112,19 @@ export function Sidebar({
   onShareConversation,
   usage,
   userEmail,
+  userDisplayName,
+  userAvatarUrl,
   onOpenAuth,
   onOpenSettings,
+  onSignOut,
 }: SidebarProps) {
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [menuOpenUpward, setMenuOpenUpward] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [showNewFolderForm, setShowNewFolderForm] = useState(false);
@@ -121,6 +134,28 @@ export function Sidebar({
   const [isDraggingWidth, setIsDraggingWidth] = useState(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const touchStartXRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [userAvatarUrl]);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setProfileMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [profileMenuOpen]);
 
   useEffect(() => {
     return () => {
@@ -737,9 +772,9 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={() =>
-                  onOpenSettings(
-                    usage.plan === "guest" && q.isLimitReached ? "providers" : "usage"
-                  )
+                  usage.plan === "guest" && q.isLimitReached
+                    ? onOpenAuth()
+                    : onOpenSettings("usage")
                 }
                 aria-label={`${q.label}: ${q.shortCounterText} (${q.unitLabel})`}
                 className={cn(
@@ -766,40 +801,116 @@ export function Sidebar({
                 </div>
                 {usage.plan === "guest" && q.isLimitReached && (
                   <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--muted-foreground)]">
-                    Sign in free or add your own API key (BYOK) to continue.
+                    Log in free or add your own API key (BYOK) to continue.
                   </p>
                 )}
               </button>
             );
           })()}
 
-          {userEmail ? (
-            <div className="flex items-center gap-1.5">
+          {userEmail || userDisplayName ? (
+            <div className="relative" ref={profileMenuRef}>
+              <AnimatePresence>
+                {profileMenuOpen && (
+                  <motion.div
+                    role="menu"
+                    aria-label="User profile menu"
+                    initial={{ opacity: 0, scale: 0.96, y: 6 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.96, y: 6 }}
+                    transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                    className="absolute bottom-full left-0 right-0 z-50 mb-2 origin-bottom rounded-2xl border border-[var(--border)] bg-[var(--background)] p-1.5 shadow-2xl"
+                  >
+                    <div className="px-2.5 py-2 border-b border-[var(--border)] mb-1">
+                      <div className="truncate text-xs font-semibold text-[var(--foreground)]">
+                        {userDisplayName || userEmail}
+                      </div>
+                      {userEmail && (
+                        <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                          {userEmail}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onOpenSettings("general");
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors"
+                    >
+                      <Settings className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                      Settings
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onOpenSettings("usage");
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors"
+                    >
+                      <Gauge className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                      Usage & quota
+                    </button>
+                    <div className="my-1 border-t border-[var(--border)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={signingOut}
+                      onClick={async () => {
+                        setSigningOut(true);
+                        try {
+                          await onSignOut();
+                          setProfileMenuOpen(false);
+                          onCloseMobile();
+                        } finally {
+                          setSigningOut(false);
+                        }
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs text-rose-400 hover:bg-rose-500/10 transition-colors disabled:opacity-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      {signingOut ? "Logging out..." : "Log out"}
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
               <button
                 type="button"
-                onClick={() => onOpenSettings("general")}
-                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-[var(--surface-hover)] transition-colors"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={profileMenuOpen}
+                aria-label="Account profile menu"
+                className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left hover:bg-[var(--surface-hover)] transition-colors"
               >
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#10a37f] text-xs font-semibold text-white">
-                  {userEmail[0]?.toUpperCase() || <UserIcon className="h-3.5 w-3.5" />}
-                </div>
+                {userAvatarUrl && !avatarLoadError ? (
+                  <img
+                    src={userAvatarUrl}
+                    alt={userDisplayName || userEmail || "User avatar"}
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarLoadError(true)}
+                    className="h-8 w-8 shrink-0 rounded-full border border-[var(--border)] object-cover"
+                  />
+                ) : (
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#10a37f] text-xs font-semibold text-white">
+                    {(userDisplayName || userEmail)?.[0]?.toUpperCase() || (
+                      <UserIcon className="h-3.5 w-3.5" />
+                    )}
+                  </div>
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium text-[var(--foreground)]">
-                    {userEmail}
+                    {userDisplayName || userEmail}
                   </div>
-                  <div className="text-[11px] text-[var(--muted-foreground)]">
-                    Free · Synced
+                  <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                    {userDisplayName && userEmail ? userEmail : "Free · Synced"}
                   </div>
                 </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenSettings("general")}
-                aria-label="Open Settings"
-                title="Settings (Ctrl+,)"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
-              >
-                <Settings className="h-4 w-4" />
+                <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
               </button>
             </div>
           ) : (

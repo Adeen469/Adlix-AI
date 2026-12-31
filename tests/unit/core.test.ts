@@ -24,7 +24,16 @@ import {
   SIDEBAR_WIDTH_BOUNDS,
 } from "../../src/lib/store/chatStore";
 import { getDateBucket } from "../../src/lib/utils";
-import type { ChatMessage, Conversation } from "../../src/lib/store/types";
+import {
+  deriveProfileFromUser,
+  formatAuthErrorMessage,
+  isUuid,
+  mergeCloudAndGuestWorkspace,
+  sanitizeAvatarUrl,
+  sortMessagesParentFirst,
+  validateAuthEmail,
+} from "../../src/lib/supabase/sync";
+import type { ChatMessage, Conversation, FolderProject } from "../../src/lib/store/types";
 
 test("guest daily quota enforces 5 messages/UTC day and supports idempotent retries", async () => {
   const ledger = new AtomicParityQuotaLedger();
@@ -313,4 +322,159 @@ test("buildAncestorChain resolves multi-level branch histories and guards agains
   assert.equal(switchedRegen.siblingsByMessageId["a1_alt"].index, 1);
   assert.equal(switchedRegen.siblingsByMessageId["a1_alt"].total, 2);
 });
+
+test("validateAuthEmail, formatAuthErrorMessage, and deriveProfileFromUser handle edge cases cleanly", () => {
+  assert.equal(validateAuthEmail("").valid, false);
+  assert.equal(validateAuthEmail("not-an-email").valid, false);
+  assert.equal(validateAuthEmail("user@domain").valid, false);
+
+  const ok = validateAuthEmail("  User.Name+adlix@Example.COM ");
+  assert.equal(ok.valid, true);
+  assert.equal(ok.normalized, "user.name+adlix@example.com");
+
+  assert.match(
+    formatAuthErrorMessage(new Error("Token has expired or is invalid"), "verify_otp"),
+    /expired/i
+  );
+  assert.match(
+    formatAuthErrorMessage(new Error("Invalid otp token"), "verify_otp"),
+    /Incorrect 6-digit code/i
+  );
+  assert.match(
+    formatAuthErrorMessage(new Error("over_email_send_rate_limit"), "send_otp"),
+    /Too many attempts/i
+  );
+
+  assert.equal(sanitizeAvatarUrl("javascript:alert(1)"), null);
+  assert.equal(
+    sanitizeAvatarUrl("https://lh3.googleusercontent.com/a/avatar.png"),
+    "https://lh3.googleusercontent.com/a/avatar.png"
+  );
+
+  const profile = deriveProfileFromUser({
+    id: "11111111-1111-4111-8111-111111111111",
+    email: "adeen@example.com",
+    user_metadata: {
+      full_name: "Adeen Khan",
+      picture: "https://lh3.googleusercontent.com/a/photo",
+    },
+  });
+  assert.equal(profile.displayName, "Adeen Khan");
+  assert.equal(profile.avatarUrl, "https://lh3.googleusercontent.com/a/photo");
+
+  const emailOnly = deriveProfileFromUser({
+    id: "22222222-2222-4222-8222-222222222222",
+    email: "builder@adlix.ai",
+    user_metadata: {},
+  });
+  assert.equal(emailOnly.displayName, "builder");
+  assert.equal(emailOnly.avatarUrl, null);
+});
+
+test("mergeCloudAndGuestWorkspace migrates guest chats with valid UUIDs and parent-first message order", () => {
+  let counter = 0;
+  const fakeUuid = () => {
+    counter += 1;
+    const suffix = String(counter).padStart(12, "0");
+    return `00000000-0000-4000-8000-${suffix}`;
+  };
+
+  const guestFolder: FolderProject = {
+    id: "legacy-folder",
+    name: "Guest Work",
+    color: "#10a37f",
+    systemPrompt: "",
+    createdAt: "2026-12-31T00:00:00Z",
+  };
+
+  const guestConv: Conversation = {
+    id: "legacy-conv",
+    title: "Guest Prompt",
+    folderId: "legacy-folder",
+    modelId: "auto",
+    isPinned: false,
+    isArchived: false,
+    activeBranchByParent: { __root__: "m-user", "m-user": "m-assistant" },
+    messages: [
+      {
+        id: "m-assistant",
+        conversationId: "legacy-conv",
+        parentId: "m-user",
+        role: "assistant",
+        content: "Guest reply",
+        createdAt: "2026-12-31T00:00:02Z",
+      },
+      {
+        id: "m-user",
+        conversationId: "legacy-conv",
+        parentId: null,
+        role: "user",
+        content: "Hello guest",
+        createdAt: "2026-12-31T00:00:01Z",
+      },
+    ],
+    lastMessageAt: "2026-12-31T00:00:02Z",
+    createdAt: "2026-12-31T00:00:01Z",
+  };
+
+  const cloudConv: Conversation = {
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    title: "Existing Cloud Chat",
+    folderId: null,
+    modelId: "auto",
+    isPinned: false,
+    isArchived: false,
+    activeBranchByParent: {},
+    messages: [],
+    lastMessageAt: "2026-12-30T00:00:00Z",
+    createdAt: "2026-12-30T00:00:00Z",
+  };
+
+  const migrated = mergeCloudAndGuestWorkspace({
+    cloudFolders: [],
+    cloudConversations: [cloudConv],
+    cloudMemories: [],
+    guestFolders: [guestFolder],
+    guestConversations: [guestConv],
+    guestMemories: [],
+    isGuestMigration: true,
+    generateUuid: fakeUuid,
+  });
+
+  assert.equal(migrated.foldersToUpload.length, 1);
+  assert.equal(isUuid(migrated.foldersToUpload[0].id), true);
+  assert.equal(migrated.conversationsToUpload.length, 1);
+
+  const uploadedConv = migrated.conversationsToUpload[0];
+  assert.equal(isUuid(uploadedConv.id), true);
+  assert.equal(uploadedConv.folderId, migrated.foldersToUpload[0].id);
+  // Parent user message must come before child assistant message
+  assert.equal(uploadedConv.messages[0].role, "user");
+  assert.equal(uploadedConv.messages[1].role, "assistant");
+  assert.equal(uploadedConv.messages[1].parentId, uploadedConv.messages[0].id);
+  assert.equal(migrated.mergedConversations.length, 2);
+
+  // When isGuestMigration is false (page reload while logged in), cloud wins
+  const onReload = mergeCloudAndGuestWorkspace({
+    cloudFolders: [],
+    cloudConversations: [cloudConv],
+    cloudMemories: [],
+    guestFolders: [guestFolder],
+    guestConversations: [guestConv],
+    guestMemories: [],
+    isGuestMigration: false,
+    generateUuid: fakeUuid,
+  });
+  assert.equal(onReload.conversationsToUpload.length, 0);
+  assert.deepEqual(
+    onReload.mergedConversations.map((c) => c.id),
+    [cloudConv.id]
+  );
+
+  // Verify cycle-safe sorting
+  const sorted = sortMessagesParentFirst(guestConv.messages);
+  assert.equal(sorted[0].id, "m-user");
+  assert.equal(sorted[1].id, "m-assistant");
+});
+
 

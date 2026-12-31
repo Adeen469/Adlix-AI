@@ -19,7 +19,15 @@ import {
   fetchUsage,
   streamChat,
 } from "@/lib/api/client";
+import type { User } from "@supabase/supabase-js";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import {
+  deriveProfileFromUser,
+  fetchCloudWorkspace,
+  mergeCloudAndGuestWorkspace,
+  uploadWorkspaceItemsToSupabase,
+  upsertAndLoadUserProfile,
+} from "@/lib/supabase/sync";
 import {
   branchConversationAtMessage,
   buildAncestorChain,
@@ -64,6 +72,7 @@ const STORAGE_KEYS = {
   sidebarOpen: "adlix_sidebar_open_v1",
   sidebarWidth: "adlix_sidebar_width_v1",
   canvasWidth: "adlix_canvas_width_v1",
+  syncedUserId: "adlix_synced_user_id_v1",
 };
 
 export default function AdlixWorkspacePage() {
@@ -102,7 +111,22 @@ export default function AdlixWorkspacePage() {
   const [accessToken, setAccessToken] = useState<string | undefined>(undefined);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
+  const [userDisplayName, setUserDisplayName] = useState<string | null>(null);
+  const [userAvatarUrl, setUserAvatarUrl] = useState<string | null>(null);
+  const [authInitialError, setAuthInitialError] = useState("");
   const [usage, setUsage] = useState<UsageSummary | null>(null);
+
+  const authUserRef = useRef<User | null>(null);
+  const conversationsRef = useRef<Conversation[]>([]);
+  const foldersRef = useRef<FolderProject[]>([]);
+  const memoriesRef = useRef<MemoryItem[]>([]);
+  const activeConversationIdRef = useRef<string | null>(null);
+  const prevGuestLimitReachedRef = useRef<boolean | null>(null);
+
+  conversationsRef.current = conversations;
+  foldersRef.current = folders;
+  memoriesRef.current = memories;
+  activeConversationIdRef.current = activeConversationId;
 
   // Modals & Canvas state
   const [canvasOpen, setCanvasOpen] = useState(false);
@@ -256,17 +280,50 @@ export default function AdlixWorkspacePage() {
     const supabase = getSupabaseBrowserClient();
     if (!supabase) return;
 
+    const applySessionUser = (user: User | null, token?: string) => {
+      authUserRef.current = user;
+      setAccessToken(token);
+      if (user) {
+        const derived = deriveProfileFromUser(user);
+        setUserEmail(derived.email);
+        setUserId(user.id);
+        setUserDisplayName(derived.displayName);
+        setUserAvatarUrl(derived.avatarUrl);
+        setAuthInitialError("");
+        setAuthOpen(false);
+      } else {
+        setUserEmail(null);
+        setUserId(null);
+        setUserDisplayName(null);
+        setUserAvatarUrl(null);
+      }
+    };
+
     supabase.auth.getSession().then(({ data }) => {
       const session = data.session;
-      setAccessToken(session?.access_token);
-      setUserEmail(session?.user?.email ?? null);
-      setUserId(session?.user?.id ?? null);
+      applySessionUser(session?.user ?? null, session?.access_token);
+
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        const oauthErr = params.get("error_description") || params.get("error");
+        if (oauthErr) {
+          setAuthInitialError(oauthErr);
+          setAuthOpen(true);
+        }
+        if (params.has("code") || params.has("error") || params.has("error_description")) {
+          window.history.replaceState({}, "", window.location.pathname);
+        }
+      }
     });
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      setAccessToken(session?.access_token);
-      setUserEmail(session?.user?.email ?? null);
-      setUserId(session?.user?.id ?? null);
+      applySessionUser(session?.user ?? null, session?.access_token);
+      if (session?.user && typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        if (params.has("code")) {
+          window.history.replaceState({}, "", window.location.pathname);
+        }
+      }
     });
 
     return () => {
@@ -291,85 +348,107 @@ export default function AdlixWorkspacePage() {
     refreshServerTelemetry();
   }, [refreshServerTelemetry]);
 
-  // Sync conversations & folders from Supabase when authenticated
+  // Open login modal automatically when guest allowance runs out
+  useEffect(() => {
+    if (!usage) return;
+    if (userId || selectedByokProvider) {
+      prevGuestLimitReachedRef.current = false;
+      return;
+    }
+    const reached = usage.plan === "guest" && formatQuotaDisplay(usage).isLimitReached;
+    if (prevGuestLimitReachedRef.current === false && reached) {
+      setAuthOpen(true);
+    }
+    prevGuestLimitReachedRef.current = reached;
+  }, [usage, userId, selectedByokProvider]);
+
+  // Profile upsert + Supabase cloud hydration + guest-to-account migration on login
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !userId) return;
+    if (!hydrated || !supabase || !userId) return;
+    let cancelled = false;
 
     (async () => {
-      const [convRes, msgRes, folderRes, memRes] = await Promise.all([
-        supabase
-          .from("conversations")
-          .select("id, title, folder_id, model_id, is_pinned, is_archived, last_message_at, created_at")
-          .order("last_message_at", { ascending: false }),
-        supabase
-          .from("messages")
-          .select("id, conversation_id, parent_id, role, content, attachments, citations, provider_used, model_used, reaction, created_at")
-          .order("created_at", { ascending: true }),
-        supabase.from("folders").select("id, name, color, system_prompt, created_at"),
-        supabase.from("memories").select("id, content, source_conversation_id, created_at"),
-      ]);
+      try {
+        const currentUser =
+          authUserRef.current ??
+          (await supabase.auth.getUser()).data.user;
 
-      if (folderRes.data && folderRes.data.length > 0) {
-        setFolders(
-          folderRes.data.map((f) => ({
-            id: f.id,
-            name: f.name,
-            color: f.color,
-            systemPrompt: f.system_prompt || "",
-            createdAt: f.created_at,
-          }))
-        );
-      }
-
-      if (memRes.data && memRes.data.length > 0) {
-        setMemories(
-          memRes.data.map((m) => ({
-            id: m.id,
-            content: m.content,
-            sourceConversationId: m.source_conversation_id ?? undefined,
-            createdAt: m.created_at,
-          }))
-        );
-      }
-
-      if (convRes.data && convRes.data.length > 0) {
-        const msgsByConv = new Map<string, ChatMessage[]>();
-        for (const m of msgRes.data ?? []) {
-          const list = msgsByConv.get(m.conversation_id) ?? [];
-          list.push({
-            id: m.id,
-            conversationId: m.conversation_id,
-            parentId: m.parent_id,
-            role: m.role as "user" | "assistant",
-            content: m.content,
-            attachments: Array.isArray(m.attachments) ? m.attachments : [],
-            sources: Array.isArray(m.citations) ? m.citations : [],
-            providerUsed: m.provider_used ?? undefined,
-            modelUsed: m.model_used ?? undefined,
-            reaction: (m.reaction as "like" | "dislike" | null) ?? null,
-            createdAt: m.created_at,
-          });
-          msgsByConv.set(m.conversation_id, list);
+        if (currentUser && !cancelled) {
+          const profile = await upsertAndLoadUserProfile(supabase, currentUser);
+          if (!cancelled) {
+            setUserDisplayName(profile.displayName);
+            setUserAvatarUrl(profile.avatarUrl);
+            setUserEmail(profile.email);
+            if (profile.preferences) {
+              setPreferences((prev) => ({ ...prev, ...profile.preferences }));
+            }
+          }
         }
 
-        setConversations(
-          convRes.data.map((c) => ({
-            id: c.id,
-            title: c.title,
-            folderId: c.folder_id,
-            modelId: c.model_id,
-            isPinned: c.is_pinned,
-            isArchived: c.is_archived,
-            activeBranchByParent: {},
-            messages: msgsByConv.get(c.id) ?? [],
-            lastMessageAt: c.last_message_at,
-            createdAt: c.created_at,
-          }))
+        const cloud = await fetchCloudWorkspace(supabase);
+        if (cancelled || !cloud) return;
+
+        const previousSyncedUserId = platformAdapter.readLocalJson<string | null>(
+          STORAGE_KEYS.syncedUserId,
+          null
         );
+        const isGuestMigration = previousSyncedUserId === null;
+
+        const merged = mergeCloudAndGuestWorkspace({
+          cloudFolders: cloud.folders,
+          cloudConversations: cloud.conversations,
+          cloudMemories: cloud.memories,
+          guestFolders: foldersRef.current,
+          guestConversations: conversationsRef.current,
+          guestMemories: memoriesRef.current,
+          isGuestMigration,
+          generateUuid: createClientId,
+        });
+
+        if (
+          merged.foldersToUpload.length > 0 ||
+          merged.conversationsToUpload.length > 0 ||
+          merged.memoriesToUpload.length > 0
+        ) {
+          await uploadWorkspaceItemsToSupabase(supabase, userId, {
+            folders: merged.foldersToUpload,
+            conversations: merged.conversationsToUpload,
+            memories: merged.memoriesToUpload,
+          });
+        }
+
+        if (cancelled) return;
+        setFolders(merged.mergedFolders);
+        setMemories(merged.mergedMemories);
+        setConversations(merged.mergedConversations);
+
+        if (
+          activeConversationIdRef.current &&
+          !merged.mergedConversations.some((c) => c.id === activeConversationIdRef.current)
+        ) {
+          setActiveConversationId(merged.mergedConversations[0]?.id ?? null);
+        }
+
+        platformAdapter.writeLocalJson(STORAGE_KEYS.syncedUserId, userId);
+
+        if (isGuestMigration && merged.conversationsToUpload.length > 0) {
+          notify(
+            "success",
+            `Moved ${merged.conversationsToUpload.length} guest ${
+              merged.conversationsToUpload.length === 1 ? "chat" : "chats"
+            } to your account.`
+          );
+        }
+      } catch {
+        // Keep local state resilient if Supabase tables are unreachable
       }
     })();
-  }, [userId]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, userId, notify]);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) ?? null,
@@ -460,17 +539,20 @@ export default function AdlixWorkspacePage() {
       const supabase = getSupabaseBrowserClient();
       if (!supabase || !userId || temporaryChat) return;
 
-      await supabase.from("conversations").upsert({
-        id: conv.id,
-        user_id: userId,
-        folder_id: conv.folderId,
-        title: conv.title,
-        model_id: conv.modelId,
-        is_pinned: conv.isPinned,
-        is_archived: conv.isArchived,
-        last_message_at: conv.lastMessageAt,
-        created_at: conv.createdAt,
-      });
+      await supabase.from("conversations").upsert(
+        {
+          id: conv.id,
+          user_id: userId,
+          folder_id: conv.folderId,
+          title: conv.title,
+          model_id: conv.modelId,
+          is_pinned: conv.isPinned,
+          is_archived: conv.isArchived,
+          last_message_at: conv.lastMessageAt,
+          created_at: conv.createdAt,
+        },
+        { onConflict: "id" }
+      );
 
       if (newMessages.length > 0) {
         await supabase.from("messages").upsert(
@@ -487,12 +569,40 @@ export default function AdlixWorkspacePage() {
             model_used: m.modelUsed ?? null,
             reaction: m.reaction ?? null,
             created_at: m.createdAt,
-          }))
+          })),
+          { onConflict: "id" }
+        );
+      }
+
+      if (conv.canvas) {
+        await supabase.from("canvas_documents").upsert(
+          {
+            id: conv.canvas.id,
+            conversation_id: conv.id,
+            user_id: userId,
+            title: conv.canvas.title,
+            doc_type: conv.canvas.docType,
+            language: conv.canvas.language,
+            content: conv.canvas.content,
+            version: conv.canvas.version,
+            versions: conv.canvas.versions,
+            updated_at: conv.canvas.updatedAt,
+          },
+          { onConflict: "id" }
         );
       }
     },
     [userId, temporaryChat]
   );
+
+  const isGuestBlockedByQuota = useCallback(() => {
+    return Boolean(
+      !userId &&
+        !selectedByokProvider &&
+        usage?.plan === "guest" &&
+        formatQuotaDisplay(usage).isLimitReached
+    );
+  }, [userId, selectedByokProvider, usage]);
 
   const sendPromptTurn = useCallback(
     async (opts: {
@@ -504,6 +614,11 @@ export default function AdlixWorkspacePage() {
       overrideModelId?: string;
       regenerateFromUserMsgId?: string;
     }) => {
+      if (isGuestBlockedByQuota()) {
+        setAuthOpen(true);
+        return;
+      }
+
       if (isStreaming) {
         abortControllerRef.current?.abort();
         abortControllerRef.current = null;
@@ -777,6 +892,9 @@ export default function AdlixWorkspacePage() {
           },
           onError: (err) => {
             notify("error", err.message);
+            if (!userId && err.code === "QUOTA_EXCEEDED") {
+              setAuthOpen(true);
+            }
             if (!accumulatedText) {
               accumulatedText = `_${err.message}_`;
               updateAssistantMsg({ content: accumulatedText });
@@ -807,6 +925,7 @@ export default function AdlixWorkspacePage() {
       refreshServerTelemetry();
     },
     [
+      isGuestBlockedByQuota,
       isStreaming,
       temporaryChat,
       preferences,
@@ -829,6 +948,10 @@ export default function AdlixWorkspacePage() {
   );
 
   const handleSubmitComposer = () => {
+    if (isGuestBlockedByQuota()) {
+      setAuthOpen(true);
+      return;
+    }
     const currentPrompt = prompt;
     const currentAtts = attachments;
     const lastVisible = activeBranchView.path[activeBranchView.path.length - 1];
@@ -925,12 +1048,10 @@ export default function AdlixWorkspacePage() {
   };
 
   const handleReact = (messageId: string, reaction: "like" | "dislike") => {
+    const targetMsg = activeBranchView.path.find((m) => m.id === messageId);
+    const nextReaction = targetMsg?.reaction === reaction ? null : reaction;
     const updateMsg = (list: ChatMessage[]) =>
-      list.map((m) =>
-        m.id === messageId
-          ? { ...m, reaction: m.reaction === reaction ? null : reaction }
-          : m
-      );
+      list.map((m) => (m.id === messageId ? { ...m, reaction: nextReaction } : m));
 
     if (temporaryChat) {
       setTempMessages(updateMsg);
@@ -941,6 +1062,13 @@ export default function AdlixWorkspacePage() {
         c.id === activeConversationId ? { ...c, messages: updateMsg(c.messages) } : c
       )
     );
+    const sb = getSupabaseBrowserClient();
+    if (sb && userId) {
+      sb.from("messages")
+        .update({ reaction: nextReaction })
+        .eq("id", messageId)
+        .eq("user_id", userId);
+    }
   };
 
   const handleOpenInCanvas = (opts: {
@@ -968,6 +1096,24 @@ export default function AdlixWorkspacePage() {
       setConversations((prev) =>
         prev.map((c) => (c.id === activeConversationId ? { ...c, canvas: doc } : c))
       );
+      const sb = getSupabaseBrowserClient();
+      if (sb && userId) {
+        sb.from("canvas_documents").upsert(
+          {
+            id: doc.id,
+            conversation_id: activeConversationId,
+            user_id: userId,
+            title: doc.title,
+            doc_type: doc.docType,
+            language: doc.language,
+            content: doc.content,
+            version: doc.version,
+            versions: doc.versions,
+            updated_at: doc.updatedAt,
+          },
+          { onConflict: "id" }
+        );
+      }
     }
     if (typeof window !== "undefined" && window.innerWidth < 1280) {
       setSidebarOpen(false);
@@ -982,6 +1128,24 @@ export default function AdlixWorkspacePage() {
       setConversations((prev) =>
         prev.map((c) => (c.id === activeConversationId ? { ...c, canvas: next } : c))
       );
+      const sb = getSupabaseBrowserClient();
+      if (sb && userId) {
+        sb.from("canvas_documents").upsert(
+          {
+            id: next.id,
+            conversation_id: activeConversationId,
+            user_id: userId,
+            title: next.title,
+            doc_type: next.docType,
+            language: next.language,
+            content: next.content,
+            version: next.version,
+            versions: next.versions,
+            updated_at: next.updatedAt,
+          },
+          { onConflict: "id" }
+        );
+      }
     }
   };
 
@@ -1086,17 +1250,37 @@ export default function AdlixWorkspacePage() {
               prev.map((c) => (c.folderId === folderId ? { ...c, folderId: null } : c))
             );
             if (activeFolderFilter === folderId) setActiveFolderFilter(null);
+            const sb = getSupabaseBrowserClient();
+            if (sb && userId) {
+              sb.from("folders").delete().eq("id", folderId).eq("user_id", userId);
+            }
           }}
-          onTogglePin={(id) =>
+          onTogglePin={(id) => {
+            const target = conversations.find((c) => c.id === id);
+            const nextPinned = !(target?.isPinned ?? false);
             setConversations((prev) =>
-              prev.map((c) => (c.id === id ? { ...c, isPinned: !c.isPinned } : c))
-            )
-          }
+              prev.map((c) => (c.id === id ? { ...c, isPinned: nextPinned } : c))
+            );
+            const sb = getSupabaseBrowserClient();
+            if (sb && userId) {
+              sb.from("conversations")
+                .update({ is_pinned: nextPinned })
+                .eq("id", id)
+                .eq("user_id", userId);
+            }
+          }}
           onArchiveConversation={(id) => {
             setConversations((prev) =>
               prev.map((c) => (c.id === id ? { ...c, isArchived: true } : c))
             );
             if (activeConversationId === id) setActiveConversationId(null);
+            const sb = getSupabaseBrowserClient();
+            if (sb && userId) {
+              sb.from("conversations")
+                .update({ is_archived: true })
+                .eq("id", id)
+                .eq("user_id", userId);
+            }
             notify("info", "Chat archived.");
           }}
           onDeleteConversation={(id) => {
@@ -1107,17 +1291,31 @@ export default function AdlixWorkspacePage() {
               sb.from("conversations").delete().eq("id", id).eq("user_id", userId);
             }
           }}
-          onRenameConversation={(id, title) =>
+          onRenameConversation={(id, title) => {
             setConversations((prev) =>
               prev.map((c) => (c.id === id ? { ...c, title } : c))
-            )
-          }
+            );
+            const sb = getSupabaseBrowserClient();
+            if (sb && userId) {
+              sb.from("conversations")
+                .update({ title })
+                .eq("id", id)
+                .eq("user_id", userId);
+            }
+          }}
           onDuplicateConversation={handleDuplicateConversation}
-          onMoveToFolder={(id, folderId) =>
+          onMoveToFolder={(id, folderId) => {
             setConversations((prev) =>
               prev.map((c) => (c.id === id ? { ...c, folderId } : c))
-            )
-          }
+            );
+            const sb = getSupabaseBrowserClient();
+            if (sb && userId) {
+              sb.from("conversations")
+                .update({ folder_id: folderId })
+                .eq("id", id)
+                .eq("user_id", userId);
+            }
+          }}
           onExportMarkdown={handleExportMarkdown}
           onExportPdf={handleExportPdf}
           onShareConversation={(id) => {
@@ -1126,10 +1324,40 @@ export default function AdlixWorkspacePage() {
           }}
           usage={usage}
           userEmail={userEmail}
+          userDisplayName={userDisplayName}
+          userAvatarUrl={userAvatarUrl}
           onOpenAuth={() => setAuthOpen(true)}
           onOpenSettings={(tab) => {
             if (tab) setSettingsTab(tab);
             setSettingsOpen(true);
+          }}
+          onSignOut={async () => {
+            const sb = getSupabaseBrowserClient();
+            if (sb) await sb.auth.signOut();
+            authUserRef.current = null;
+            platformAdapter.removeLocalKey(STORAGE_KEYS.syncedUserId);
+            platformAdapter.removeLocalKey(STORAGE_KEYS.conversations);
+            platformAdapter.removeLocalKey(STORAGE_KEYS.folders);
+            platformAdapter.removeLocalKey(STORAGE_KEYS.memories);
+            setAccessToken(undefined);
+            setUserEmail(null);
+            setUserId(null);
+            setUserDisplayName(null);
+            setUserAvatarUrl(null);
+            setConversations([]);
+            setFolders([]);
+            setMemories([]);
+            setActiveConversationId(null);
+            setActiveFolderFilter(null);
+            setTempMessages([]);
+            setTempActiveBranch({});
+            setTempCanvas(null);
+            setCanvasOpen(false);
+            setSettingsOpen(false);
+            setShareOpen(false);
+            setSelectedModelId("auto");
+            prevGuestLimitReachedRef.current = null;
+            notify("info", "Logged out. Returned to Guest mode.");
           }}
         />
       </SectionErrorBoundary>
@@ -1342,9 +1570,13 @@ export default function AdlixWorkspacePage() {
 
       <AuthModal
         open={authOpen}
-        onClose={() => setAuthOpen(false)}
+        initialError={authInitialError}
+        onClose={() => {
+          setAuthOpen(false);
+          setAuthInitialError("");
+        }}
         onSuccess={() => {
-          notify("success", "Signed in successfully.");
+          notify("success", "Logged in successfully.");
           refreshServerTelemetry();
         }}
       />
@@ -1374,26 +1606,64 @@ export default function AdlixWorkspacePage() {
         initialTab={settingsTab}
         onClose={() => setSettingsOpen(false)}
         preferences={preferences}
-        onUpdatePreferences={setPreferences}
+        onUpdatePreferences={(nextPrefs) => {
+          setPreferences(nextPrefs);
+          const sb = getSupabaseBrowserClient();
+          if (sb && userId) {
+            sb.from("profiles")
+              .update({
+                theme: nextPrefs.theme,
+                default_model: nextPrefs.defaultModel,
+                custom_instructions: nextPrefs.customInstructions,
+                memory_enabled: nextPrefs.memoryEnabled,
+              })
+              .eq("id", userId);
+          }
+        }}
         memories={memories}
-        onAddMemory={(content) =>
-          setMemories((prev) => [
-            { id: createClientId(), content, createdAt: new Date().toISOString() },
-            ...prev,
-          ])
-        }
-        onDeleteMemory={(id) =>
-          setMemories((prev) => prev.filter((m) => m.id !== id))
-        }
+        onAddMemory={(content) => {
+          const item: MemoryItem = {
+            id: createClientId(),
+            content,
+            createdAt: new Date().toISOString(),
+          };
+          setMemories((prev) => [item, ...prev]);
+          const sb = getSupabaseBrowserClient();
+          if (sb && userId) {
+            sb.from("memories").insert({
+              id: item.id,
+              user_id: userId,
+              content: item.content,
+            });
+          }
+        }}
+        onDeleteMemory={(id) => {
+          setMemories((prev) => prev.filter((m) => m.id !== id));
+          const sb = getSupabaseBrowserClient();
+          if (sb && userId) {
+            sb.from("memories").delete().eq("id", id).eq("user_id", userId);
+          }
+        }}
         archivedConversations={conversations.filter((c) => c.isArchived)}
-        onUnarchiveConversation={(id) =>
+        onUnarchiveConversation={(id) => {
           setConversations((prev) =>
             prev.map((c) => (c.id === id ? { ...c, isArchived: false } : c))
-          )
-        }
-        onDeleteConversation={(id) =>
-          setConversations((prev) => prev.filter((c) => c.id !== id))
-        }
+          );
+          const sb = getSupabaseBrowserClient();
+          if (sb && userId) {
+            sb.from("conversations")
+              .update({ is_archived: false })
+              .eq("id", id)
+              .eq("user_id", userId);
+          }
+        }}
+        onDeleteConversation={(id) => {
+          setConversations((prev) => prev.filter((c) => c.id !== id));
+          const sb = getSupabaseBrowserClient();
+          if (sb && userId) {
+            sb.from("conversations").delete().eq("id", id).eq("user_id", userId);
+          }
+        }}
         onExportAllData={() => {
           const bundle = {
             version: 1,
@@ -1463,10 +1733,30 @@ export default function AdlixWorkspacePage() {
         onSignOut={async () => {
           const sb = getSupabaseBrowserClient();
           if (sb) await sb.auth.signOut();
+          authUserRef.current = null;
+          platformAdapter.removeLocalKey(STORAGE_KEYS.syncedUserId);
+          platformAdapter.removeLocalKey(STORAGE_KEYS.conversations);
+          platformAdapter.removeLocalKey(STORAGE_KEYS.folders);
+          platformAdapter.removeLocalKey(STORAGE_KEYS.memories);
           setAccessToken(undefined);
           setUserEmail(null);
           setUserId(null);
-          notify("info", "Signed out.");
+          setUserDisplayName(null);
+          setUserAvatarUrl(null);
+          setConversations([]);
+          setFolders([]);
+          setMemories([]);
+          setActiveConversationId(null);
+          setActiveFolderFilter(null);
+          setTempMessages([]);
+          setTempActiveBranch({});
+          setTempCanvas(null);
+          setCanvasOpen(false);
+          setSettingsOpen(false);
+          setShareOpen(false);
+          setSelectedModelId("auto");
+          prevGuestLimitReachedRef.current = null;
+          notify("info", "Logged out. Returned to Guest mode.");
         }}
       />
 
