@@ -3,7 +3,7 @@ main = "src/index.ts"
 compatibility_date = "2026-12-01"
 
 [vars]
-ALLOWED_ORIGINS = "https://adlix.pages.dev,http://localhost:3000,capacitor://localhost,tauri://localhost"
+ALLOWED_ORIGINS = "https://adlix.adeengamers946.workers.dev,https://adlix.pages.dev,http://localhost:3000,capacitor://localhost,tauri://localhost"
 
 [[kv_namespaces]]
 binding = "ADLIX_CACHE_KV"
