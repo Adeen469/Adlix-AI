@@ -6,6 +6,7 @@ import { AlertTriangle, RotateCcw } from "lucide-react";
 interface ErrorBoundaryProps {
   sectionName: string;
   children: React.ReactNode;
+  compact?: boolean;
   onReset?: () => void;
 }
 
@@ -37,6 +38,24 @@ export class SectionErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      if (this.props.compact) {
+        return (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-[11px] text-[var(--muted-foreground)]"
+          >
+            <span className="truncate">{this.props.sectionName} unavailable</span>
+            <button
+              type="button"
+              onClick={this.handleRetry}
+              className="shrink-0 font-medium text-[var(--foreground)] hover:underline"
+            >
+              Retry
+            </button>
+          </div>
+        );
+      }
+
       return (
         <div
           role="alert"

@@ -31,9 +31,11 @@ import { AnimatePresence, motion } from "motion/react";
 import type { Conversation, FolderProject } from "@/lib/store/types";
 import {
   formatQuotaDisplay,
+  normalizeUsageSummary,
   SIDEBAR_WIDTH_BOUNDS,
   type SidebarHistoryViewState,
 } from "@/lib/store/chatStore";
+import { SectionErrorBoundary } from "@/components/ui/ErrorBoundary";
 import type { UsageSummary } from "@/shared/contracts";
 import { cn, getDateBucket, type DateBucket } from "@/lib/utils";
 import { AdlixMark } from "./AdlixLogo";
@@ -113,9 +115,11 @@ export function Sidebar({
   const [menuOpenUpward, setMenuOpenUpward] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [guestAllowanceOpen, setGuestAllowanceOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [avatarLoadError, setAvatarLoadError] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const guestAllowanceRef = useRef<HTMLDivElement | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [showNewFolderForm, setShowNewFolderForm] = useState(false);
@@ -129,6 +133,24 @@ export function Sidebar({
   useEffect(() => {
     setAvatarLoadError(false);
   }, [userAvatarUrl]);
+
+  useEffect(() => {
+    if (!guestAllowanceOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (guestAllowanceRef.current && !guestAllowanceRef.current.contains(e.target as Node)) {
+        setGuestAllowanceOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setGuestAllowanceOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [guestAllowanceOpen]);
 
   useEffect(() => {
     if (!profileMenuOpen) return;
@@ -782,47 +804,111 @@ export function Sidebar({
 
         {/* Footer: Server Quota + User Account / Sign In */}
         <div className="border-t border-[var(--border)] p-2.5 space-y-2">
-          {usage && (() => {
-            const q = formatQuotaDisplay(usage);
-            return (
-              <button
-                type="button"
-                onClick={() =>
-                  usage.plan === "guest" && q.isLimitReached
-                    ? onOpenAuth()
-                    : onOpenSettings("usage")
-                }
-                aria-label={`${q.label}: ${q.shortCounterText} (${q.unitLabel})`}
-                className={cn(
-                  "w-full rounded-xl border bg-[var(--background)] px-3 py-2 text-left hover:bg-[var(--surface-hover)] transition-colors",
-                  q.isLimitReached ? "border-amber-500/50" : "border-[var(--border)]"
-                )}
-              >
-                <div className="flex items-center justify-between gap-1.5 text-[11px] font-medium text-[var(--foreground)]">
-                  <span className={cn("truncate", q.isLimitReached && "text-amber-500")}>
-                    {q.label}
-                  </span>
-                  <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--muted-foreground)]">
-                    {q.shortCounterText}
-                  </span>
-                </div>
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]">
-                  <div
-                    className={cn(
-                      "h-full rounded-full transition-all",
-                      q.isLimitReached ? "bg-amber-500" : "bg-[#10a37f]"
+          <SectionErrorBoundary sectionName="Allowance" compact>
+            {(() => {
+              const safeUsage = normalizeUsageSummary(
+                usage,
+                userEmail || userDisplayName ? "free" : "guest"
+              );
+              const q = formatQuotaDisplay(safeUsage);
+              const barPercent = Math.max(0, Math.min(100, q.usedPercent));
+              const isGuestPlan = safeUsage.plan === "guest";
+
+              return (
+                <div className="relative" ref={guestAllowanceRef}>
+                  <AnimatePresence>
+                    {isGuestPlan && guestAllowanceOpen && (
+                      <motion.div
+                        role="dialog"
+                        aria-label="Guest allowance details"
+                        initial={{ opacity: 0, scale: 0.96, y: 6 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.96, y: 6 }}
+                        transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                        className="absolute bottom-full left-0 right-0 z-50 mb-2 origin-bottom rounded-2xl border border-[var(--border)] bg-[var(--background)] p-3 shadow-2xl"
+                      >
+                        <div className="text-xs font-semibold text-[var(--foreground)]">
+                          Guest allowance ({q.shortCounterText})
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-[var(--muted-foreground)]">
+                          Guests get 5 free messages per day. Log in free with Google or email for higher limits and synced chats.
+                        </p>
+                        <div className="mt-2.5 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGuestAllowanceOpen(false);
+                              onOpenAuth();
+                            }}
+                            className="flex-1 rounded-lg bg-[#10a37f] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#0e906f] transition-colors"
+                          >
+                            Log in
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGuestAllowanceOpen(false);
+                              onOpenSettings("providers");
+                            }}
+                            className="rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors"
+                          >
+                            BYOK
+                          </button>
+                        </div>
+                      </motion.div>
                     )}
-                    style={{ width: `${q.usedPercent}%` }}
-                  />
+                  </AnimatePresence>
+
+                  <button
+                    type="button"
+                    data-testid="sidebar-allowance-button"
+                    aria-expanded={isGuestPlan ? guestAllowanceOpen : undefined}
+                    onClick={() => {
+                      if (isGuestPlan) {
+                        if (q.isLimitReached) {
+                          setGuestAllowanceOpen(false);
+                          onOpenAuth();
+                        } else {
+                          setGuestAllowanceOpen((v) => !v);
+                        }
+                      } else {
+                        onOpenSettings("usage");
+                      }
+                    }}
+                    aria-label={`${q.label}: ${q.shortCounterText} (${q.unitLabel})`}
+                    className={cn(
+                      "w-full rounded-xl border bg-[var(--background)] px-3 py-2 text-left hover:bg-[var(--surface-hover)] transition-colors",
+                      q.isLimitReached ? "border-amber-500/50" : "border-[var(--border)]"
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-1.5 text-[11px] font-medium text-[var(--foreground)]">
+                      <span className={cn("truncate", q.isLimitReached && "text-amber-500")}>
+                        {q.label}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--muted-foreground)]">
+                        {q.shortCounterText}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+                      <div
+                        data-testid="sidebar-allowance-bar"
+                        className={cn(
+                          "h-full rounded-full transition-all",
+                          q.isLimitReached ? "bg-amber-500" : "bg-[#10a37f]"
+                        )}
+                        style={{ width: `${barPercent}%` }}
+                      />
+                    </div>
+                    {isGuestPlan && q.isLimitReached && (
+                      <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--muted-foreground)]">
+                        Log in free or add your own API key (BYOK) to continue.
+                      </p>
+                    )}
+                  </button>
                 </div>
-                {usage.plan === "guest" && q.isLimitReached && (
-                  <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--muted-foreground)]">
-                    Log in free or add your own API key (BYOK) to continue.
-                  </p>
-                )}
-              </button>
-            );
-          })()}
+              );
+            })()}
+          </SectionErrorBoundary>
 
           {userEmail || userDisplayName ? (
             <div className="relative" ref={profileMenuRef}>

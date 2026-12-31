@@ -25,7 +25,7 @@ import type {
   ThemePreference,
   UserPreferences,
 } from "@/lib/store/types";
-import { formatQuotaDisplay } from "@/lib/store/chatStore";
+import { formatQuotaDisplay, normalizeUsageSummary } from "@/lib/store/chatStore";
 import type { UsageSummary } from "@/shared/contracts";
 import * as RadixTabs from "@radix-ui/react-tabs";
 import * as RadixSwitch from "@radix-ui/react-switch";
@@ -450,17 +450,22 @@ export function SettingsModal({
               </div>
 
               {usage ? (() => {
-                const q = formatQuotaDisplay(usage);
+                const safeUsage = normalizeUsageSummary(usage, userEmail ? "free" : "guest");
+                const q = formatQuotaDisplay(safeUsage);
+                const parsedWindow = Date.parse(safeUsage.quota.windowEndsAt);
+                const windowLabel = Number.isNaN(parsedWindow)
+                  ? "Rolling 24h"
+                  : new Date(parsedWindow).toLocaleString();
                 return (
                   <div className="space-y-3 rounded-xl border border-[var(--border)] p-4">
                     <div className="flex justify-between text-xs">
                       <span className="text-[var(--muted-foreground)]">Current plan</span>
-                      <span className="font-semibold uppercase">{usage.plan}</span>
+                      <span className="font-semibold uppercase">{safeUsage.plan}</span>
                     </div>
                     <div className="space-y-1.5">
                       <div className="flex justify-between text-xs tabular-nums">
                         <span className={cn(q.isLimitReached ? "font-medium text-amber-500" : "text-[var(--muted-foreground)]")}>
-                          {q.isLimitReached && usage.plan === "guest" ? "Guest limit reached" : "Quota used"}
+                          {q.isLimitReached && safeUsage.plan === "guest" ? "Guest limit reached" : "Quota used"}
                         </span>
                         <span className="font-mono font-semibold">
                           {q.shortCounterText} ({q.unitLabel})
@@ -472,26 +477,26 @@ export function SettingsModal({
                             "h-full rounded-full transition-all",
                             q.isLimitReached ? "bg-amber-500" : "bg-[#10a37f]"
                           )}
-                          style={{ width: `${q.usedPercent}%` }}
+                          style={{ width: `${Math.max(0, Math.min(100, q.usedPercent))}%` }}
                         />
                       </div>
                     </div>
                     <div className="flex justify-between text-xs tabular-nums">
                       <span className="text-[var(--muted-foreground)]">Resets / window ends</span>
-                      <span>{new Date(usage.quota.windowEndsAt).toLocaleString()}</span>
+                      <span>{windowLabel}</span>
                     </div>
                     <div className="flex justify-between text-xs tabular-nums">
                       <span className="text-[var(--muted-foreground)]">Tavily Search safety budget</span>
                       <span className="font-mono">
-                        {usage.search.monthlyUsed} / {usage.search.monthlyCeiling} used
+                        {safeUsage.search.monthlyUsed} / {safeUsage.search.monthlyCeiling} used
                       </span>
                     </div>
                     <div className="flex justify-between text-xs">
                       <span className="text-[var(--muted-foreground)]">Accounting accuracy</span>
-                      <span>{usage.accuracy}</span>
+                      <span>{safeUsage.accuracy}</span>
                     </div>
 
-                    {usage.plan === "guest" && q.isLimitReached && (
+                    {safeUsage.plan === "guest" && q.isLimitReached && (
                       <div className="mt-2 space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
                         <p className="font-medium text-[var(--foreground)]">
                           Guest limit reached ({q.shortCounterText}). Sign in for 25,000 tokens per 5 hours or add your own API key (BYOK).

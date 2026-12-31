@@ -43,12 +43,14 @@ import {
   clampCanvasWidth,
   clampSidebarWidth,
   computeSidebarHistoryViewState,
+  createDefaultGuestUsage,
   createPendingConversationOps,
   deriveConversationTitle,
   duplicateConversation,
   extractExplicitMemoryCandidate,
   formatConversationMarkdown,
   formatQuotaDisplay,
+  normalizeUsageSummary,
   reconcileCloudConversations,
   resolveActiveBranch,
   SIDEBAR_WIDTH_BOUNDS,
@@ -84,6 +86,7 @@ const STORAGE_KEYS = {
   sidebarWidth: "adlix_sidebar_width_v1",
   canvasWidth: "adlix_canvas_width_v1",
   syncedUserId: "adlix_synced_user_id_v1",
+  usage: "adlix_usage_v1",
 };
 
 const useIsomorphicLayoutEffect =
@@ -207,6 +210,8 @@ export default function AdlixWorkspacePage() {
     setPreferences(savedPrefs);
     setSelectedModelId(savedPrefs.defaultModel || "auto");
     setByokCredentials(platformAdapter.listSessionByok());
+    const cachedUsage = platformAdapter.readLocalJson<unknown>(STORAGE_KEYS.usage, null);
+    setUsage(cachedUsage ? normalizeUsageSummary(cachedUsage, "guest") : createDefaultGuestUsage());
 
     const syncedUser = platformAdapter.readLocalJson<string | null>(
       STORAGE_KEYS.syncedUserId,
@@ -402,17 +407,33 @@ export default function AdlixWorkspacePage() {
   }, []);
 
   const refreshServerTelemetry = useCallback(async () => {
-    try {
-      const [modelsData, usageData] = await Promise.all([
-        fetchModels(accessToken),
-        fetchUsage(accessToken),
-      ]);
-      if (modelsData.models?.length) setModels(modelsData.models);
-      setUsage(usageData);
-    } catch {
-      // Backend telemetry unavailable temporarily
+    const [modelsRes, usageRes] = await Promise.allSettled([
+      fetchModels(accessToken),
+      fetchUsage(accessToken),
+    ]);
+
+    if (modelsRes.status === "fulfilled" && modelsRes.value.models?.length) {
+      setModels(modelsRes.value.models);
     }
-  }, [accessToken]);
+
+    if (usageRes.status === "fulfilled") {
+      const normalized = normalizeUsageSummary(
+        usageRes.value,
+        userId ? "free" : "guest"
+      );
+      platformAdapter.writeLocalJson(STORAGE_KEYS.usage, normalized);
+      setUsage(normalized);
+    } else {
+      // Keep last known localStorage value, or 0 / 5 for a new guest
+      setUsage((prev) => {
+        if (prev) return normalizeUsageSummary(prev, userId ? "free" : "guest");
+        const cached = platformAdapter.readLocalJson<unknown>(STORAGE_KEYS.usage, null);
+        return cached
+          ? normalizeUsageSummary(cached, userId ? "free" : "guest")
+          : createDefaultGuestUsage();
+      });
+    }
+  }, [accessToken, userId]);
 
   useEffect(() => {
     refreshServerTelemetry();
@@ -977,17 +998,23 @@ export default function AdlixWorkspacePage() {
             updateAssistantMsg({ searchError: err.message });
           },
           onUsageUpdated: (quota) => {
-            setUsage((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    quota: {
-                      ...prev.quota,
-                      ...quota,
-                    },
-                  }
-                : prev
-            );
+            setUsage((prev) => {
+              const base = prev
+                ? normalizeUsageSummary(prev, userId ? "free" : "guest")
+                : createDefaultGuestUsage();
+              const next = normalizeUsageSummary(
+                {
+                  ...base,
+                  quota: {
+                    ...base.quota,
+                    ...quota,
+                  },
+                },
+                userId ? "free" : "guest"
+              );
+              platformAdapter.writeLocalJson(STORAGE_KEYS.usage, next);
+              return next;
+            });
           },
           onCompleted: (meta) => {
             resolvedProvider = meta.provider;
@@ -1480,6 +1507,8 @@ export default function AdlixWorkspacePage() {
             platformAdapter.removeLocalKey(STORAGE_KEYS.conversations);
             platformAdapter.removeLocalKey(STORAGE_KEYS.folders);
             platformAdapter.removeLocalKey(STORAGE_KEYS.memories);
+            platformAdapter.removeLocalKey(STORAGE_KEYS.usage);
+            setUsage(createDefaultGuestUsage());
             setAccessToken(undefined);
             setUserEmail(null);
             setUserId(null);
@@ -1893,6 +1922,8 @@ export default function AdlixWorkspacePage() {
           platformAdapter.removeLocalKey(STORAGE_KEYS.conversations);
           platformAdapter.removeLocalKey(STORAGE_KEYS.folders);
           platformAdapter.removeLocalKey(STORAGE_KEYS.memories);
+          platformAdapter.removeLocalKey(STORAGE_KEYS.usage);
+          setUsage(createDefaultGuestUsage());
           setAccessToken(undefined);
           setUserEmail(null);
           setUserId(null);

@@ -226,7 +226,19 @@ export default {
       return new Response(
         JSON.stringify({
           plan: "guest",
-          quota: { limit: 5, unit: "messages", windowEndsAt: new Date(Date.now() + 86400000).toISOString() },
+          quota: {
+            limit: 5,
+            used: 0,
+            reserved: 0,
+            remaining: 5,
+            unit: "messages",
+            windowEndsAt: new Date(Date.now() + 86400000).toISOString(),
+          },
+          search: {
+            monthlyUsed: 0,
+            monthlyCeiling: 800,
+            remaining: 800,
+          },
           accuracy: "server-enforced",
         }),
         { headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }

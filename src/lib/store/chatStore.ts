@@ -1,4 +1,5 @@
 import type { ChatMessage, Conversation, FolderProject, MemoryItem, UserPreferences } from "./types";
+import type { UsageSummary } from "@/shared/contracts";
 
 /**
  * Resolves the visible linear branch path for a tree of messages using `parentId`
@@ -162,23 +163,160 @@ export function validateImportedBundle(raw: unknown): {
   return { valid: true, bundle: obj as unknown as ExportedAccountBundle };
 }
 
-export function formatQuotaDisplay(usage: {
-  plan: "guest" | "free";
-  quota: {
-    limit: number;
-    used: number;
-    reserved: number;
-    remaining: number;
-    unit: "messages" | "tokens";
+function toSafeNonNegNumber(value: unknown, fallback: number): number {
+  const num =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : NaN;
+  return Number.isFinite(num) ? Math.max(0, num) : fallback;
+}
+
+export function createDefaultGuestUsage(): UsageSummary {
+  return {
+    plan: "guest",
+    quota: {
+      limit: 5,
+      used: 0,
+      reserved: 0,
+      remaining: 5,
+      unit: "messages",
+      windowEndsAt: new Date(Date.now() + 86_400_000).toISOString(),
+    },
+    search: {
+      monthlyUsed: 0,
+      monthlyCeiling: 800,
+      remaining: 800,
+    },
+    accuracy: "server-enforced",
   };
-}) {
-  const limit = Math.max(1, usage.quota.limit);
-  const used = Math.min(limit, Math.max(0, usage.quota.used));
-  const usedPercent = Math.min(100, Math.round((used / limit) * 100));
-  const isLimitReached = used >= limit || usage.quota.remaining <= 0;
+}
+
+export function normalizeUsageSummary(
+  raw: unknown,
+  fallbackPlan: "guest" | "free" = "guest"
+): UsageSummary {
+  if (!raw || typeof raw !== "object") {
+    const base = createDefaultGuestUsage();
+    if (fallbackPlan === "free") {
+      return {
+        ...base,
+        plan: "free",
+        quota: {
+          ...base.quota,
+          limit: 25000,
+          remaining: 25000,
+          unit: "tokens",
+        },
+      };
+    }
+    return base;
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const plan: "guest" | "free" =
+    obj.plan === "free" ? "free" : obj.plan === "guest" ? "guest" : fallbackPlan;
+  const rawQuota =
+    obj.quota && typeof obj.quota === "object"
+      ? (obj.quota as Record<string, unknown>)
+      : {};
+  const rawSearch =
+    obj.search && typeof obj.search === "object"
+      ? (obj.search as Record<string, unknown>)
+      : {};
+
+  const defaultLimit = plan === "guest" ? 5 : 25000;
+  const limit = Math.max(1, toSafeNonNegNumber(rawQuota.limit, defaultLimit));
+  const used = Math.min(limit, toSafeNonNegNumber(rawQuota.used, 0));
+  const reserved = toSafeNonNegNumber(rawQuota.reserved, 0);
+  const remaining = Math.min(
+    limit,
+    toSafeNonNegNumber(rawQuota.remaining, Math.max(0, limit - used - reserved))
+  );
+  const unit: "messages" | "tokens" =
+    rawQuota.unit === "tokens"
+      ? "tokens"
+      : rawQuota.unit === "messages"
+        ? "messages"
+        : plan === "guest"
+          ? "messages"
+          : "tokens";
+
+  const rawWindow =
+    typeof rawQuota.windowEndsAt === "string" && !Number.isNaN(Date.parse(rawQuota.windowEndsAt))
+      ? rawQuota.windowEndsAt
+      : new Date(Date.now() + 86_400_000).toISOString();
+
+  const monthlyCeiling = Math.max(1, toSafeNonNegNumber(rawSearch.monthlyCeiling, 800));
+  const monthlyUsed = Math.min(monthlyCeiling, toSafeNonNegNumber(rawSearch.monthlyUsed, 0));
+  const searchRemaining = Math.min(
+    monthlyCeiling,
+    toSafeNonNegNumber(rawSearch.remaining, Math.max(0, monthlyCeiling - monthlyUsed))
+  );
+
+  const accuracy: UsageSummary["accuracy"] =
+    obj.accuracy === "provider-reported" ||
+    obj.accuracy === "estimated" ||
+    obj.accuracy === "server-enforced"
+      ? obj.accuracy
+      : "server-enforced";
+
+  return {
+    plan,
+    quota: {
+      limit,
+      used,
+      reserved,
+      remaining,
+      unit,
+      windowEndsAt: rawWindow,
+    },
+    search: {
+      monthlyUsed,
+      monthlyCeiling,
+      remaining: searchRemaining,
+    },
+    accuracy,
+  };
+}
+
+export function formatQuotaDisplay(usage: {
+  plan?: "guest" | "free";
+  quota?: {
+    limit?: number;
+    used?: number;
+    reserved?: number;
+    remaining?: number;
+    unit?: "messages" | "tokens";
+  };
+} | null | undefined) {
+  const plan: "guest" | "free" = usage?.plan === "free" ? "free" : "guest";
+  const defaultLimit = plan === "guest" ? 5 : 25000;
+  const rawLimit = usage?.quota?.limit;
+  const limit =
+    typeof rawLimit === "number" && Number.isFinite(rawLimit)
+      ? Math.max(1, rawLimit)
+      : defaultLimit;
+
+  const rawUsed = usage?.quota?.used;
+  const safeRawUsed =
+    typeof rawUsed === "number" && Number.isFinite(rawUsed) ? rawUsed : 0;
+  const used = Math.min(limit, Math.max(0, safeRawUsed));
+
+  const rawPercent = Number.isFinite(used / limit) ? Math.round((used / limit) * 100) : 0;
+  const usedPercent = Math.max(0, Math.min(100, rawPercent));
+
+  const rawRemaining = usage?.quota?.remaining;
+  const remaining =
+    typeof rawRemaining === "number" && Number.isFinite(rawRemaining)
+      ? Math.max(0, rawRemaining)
+      : Math.max(0, limit - used);
+
+  const isLimitReached = used >= limit || remaining <= 0;
 
   const label =
-    usage.plan === "guest"
+    plan === "guest"
       ? isLimitReached
         ? "Guest limit reached"
         : "Guest allowance"
@@ -187,7 +325,7 @@ export function formatQuotaDisplay(usage: {
         : "Free 5h quota";
 
   const shortCounterText = `${used.toLocaleString()} / ${limit.toLocaleString()} used`;
-  const unitLabel = usage.quota.unit === "messages" ? "messages" : "tokens";
+  const unitLabel = usage?.quota?.unit === "tokens" ? "tokens" : "messages";
 
   return {
     used,

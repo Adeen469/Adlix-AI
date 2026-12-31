@@ -70,9 +70,17 @@ test("worker never crashes with Imported HMAC key length (0) when GUEST_IP_HASH_
   );
   assert.equal(usageRes.status, 200);
   assert.equal(usageRes.headers.get("Access-Control-Allow-Origin"), "http://localhost:3000");
-  const usageBody = (await usageRes.json()) as { plan: string; quota: { limit: number } };
+  const usageBody = (await usageRes.json()) as {
+    plan: string;
+    quota: { limit: number; used: number; remaining: number };
+    search: { monthlyUsed: number; monthlyCeiling: number };
+  };
   assert.equal(usageBody.plan, "guest");
   assert.equal(usageBody.quota.limit, 5);
+  assert.equal(usageBody.quota.used, 0);
+  assert.equal(usageBody.quota.remaining, 5);
+  assert.equal(usageBody.search.monthlyUsed, 0);
+  assert.equal(usageBody.search.monthlyCeiling, 800);
 
   const notFoundRes = await worker.fetch(
     new Request("https://api.example.com/api/v1/unknown", {

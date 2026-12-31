@@ -18,11 +18,13 @@ import {
   clampCanvasWidth,
   clampSidebarWidth,
   computeSidebarHistoryViewState,
+  createDefaultGuestUsage,
   createPendingConversationOps,
   duplicateConversation,
   extractExplicitMemoryCandidate,
   formatConversationMarkdown,
   formatQuotaDisplay,
+  normalizeUsageSummary,
   reconcileCloudConversations,
   resolveActiveBranch,
   SIDEBAR_WIDTH_BOUNDS,
@@ -575,6 +577,68 @@ test("reconcileCloudConversations and areConversationsEqual preserve in-flight c
     ]
   );
 });
+
+test("formatQuotaDisplay and normalizeUsageSummary never emit NaN and clamp progress between 0 and 100%", () => {
+  // Missing / undefined / NaN values treat used as 0 -> "0 / 5 used" with empty bar
+  const fromUndefined = formatQuotaDisplay({
+    plan: "guest",
+    quota: {
+      limit: 5,
+      used: undefined,
+      reserved: undefined,
+      remaining: undefined,
+      unit: "messages",
+    },
+  });
+  assert.equal(fromUndefined.used, 0);
+  assert.equal(fromUndefined.usedPercent, 0);
+  assert.equal(fromUndefined.shortCounterText, "0 / 5 used");
+  assert.equal(fromUndefined.isLimitReached, false);
+
+  const fromNaN = formatQuotaDisplay({
+    plan: "guest",
+    quota: {
+      limit: Number.NaN,
+      used: Number.NaN,
+      remaining: Number.NaN,
+    },
+  });
+  assert.equal(fromNaN.used, 0);
+  assert.equal(fromNaN.limit, 5);
+  assert.equal(fromNaN.usedPercent, 0);
+  assert.equal(fromNaN.shortCounterText, "0 / 5 used");
+
+  // Out-of-range values clamp strictly within [0, 100]
+  const clampedHigh = formatQuotaDisplay({
+    plan: "guest",
+    quota: { limit: 5, used: 12, remaining: -3 },
+  });
+  assert.equal(clampedHigh.used, 5);
+  assert.equal(clampedHigh.usedPercent, 100);
+
+  const clampedNegative = formatQuotaDisplay({
+    plan: "guest",
+    quota: { limit: 5, used: -4, remaining: 9 },
+  });
+  assert.equal(clampedNegative.used, 0);
+  assert.equal(clampedNegative.usedPercent, 0);
+
+  // Worker partial payload without used/remaining/search normalizes cleanly
+  const normalizedPartial = normalizeUsageSummary({
+    plan: "guest",
+    quota: { limit: 5, unit: "messages" },
+  });
+  assert.equal(normalizedPartial.quota.used, 0);
+  assert.equal(normalizedPartial.quota.remaining, 5);
+  assert.equal(normalizedPartial.search.monthlyUsed, 0);
+  assert.equal(normalizedPartial.search.monthlyCeiling, 800);
+
+  const def = createDefaultGuestUsage();
+  assert.equal(def.quota.used, 0);
+  assert.equal(def.quota.limit, 5);
+  assert.equal(def.quota.remaining, 5);
+});
+
 
 
 
