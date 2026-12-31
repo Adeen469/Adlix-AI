@@ -5,6 +5,8 @@ keep_vars = true
 
 [vars]
 ALLOWED_ORIGINS = "https://adlix.adeengamers946.workers.dev,https://adlix.pages.dev,http://localhost:3000,capacitor://localhost,tauri://localhost"
+SUPABASE_URL = "https://lhulsqhydpzqivgjkfyd.supabase.co"
+NEXT_PUBLIC_SUPABASE_URL = "https://lhulsqhydpzqivgjkfyd.supabase.co"
 
 [[kv_namespaces]]
 binding = "ADLIX_CACHE_KV"
