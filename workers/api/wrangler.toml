@@ -7,7 +7,7 @@ ALLOWED_ORIGINS = "https://adlix.pages.dev,http://localhost:3000,capacitor://loc
 
 [[kv_namespaces]]
 binding = "ADLIX_CACHE_KV"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+id = "199ecbb0a1a6425797bdc4ae75f77f7b"
 
 [[unsafe.bindings]]
 name = "RATE_LIMITER"
