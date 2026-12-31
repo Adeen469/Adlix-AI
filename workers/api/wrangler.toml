@@ -1,0 +1,16 @@
+name = "adlix-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+ALLOWED_ORIGINS = "https://adlix.pages.dev,http://localhost:3000,capacitor://localhost,tauri://localhost"
+
+[[kv_namespaces]]
+binding = "ADLIX_CACHE_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+[[unsafe.bindings]]
+name = "RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }

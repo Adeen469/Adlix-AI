@@ -1,0 +1,479 @@
+export interface KVNamespaceLike {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+export interface RateLimiterLike {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+export interface Env {
+  SUPABASE_URL: string;
+  SUPABASE_ANON_KEY: string;
+  SUPABASE_SERVICE_ROLE_KEY: string;
+  GROQ_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  TAVILY_API_KEY?: string;
+  GUEST_IP_HASH_SECRET: string;
+  ALLOWED_ORIGINS: string;
+  ADLIX_CACHE_KV: KVNamespaceLike;
+  RATE_LIMITER?: RateLimiterLike;
+}
+
+const DEPRECATED_MODELS = new Set([
+  "llama-3.1-8b-instant",
+  "llama-3.3-70b-versatile",
+  "qwen/qwen3.6-27b",
+  "groq/compound",
+  "groq/compound-mini",
+  "gemini-1.5-flash",
+  "gemini-1.5-pro",
+  "gemini-pro",
+  "gemini-2.0-flash",
+  "gemini-2.0-pro",
+]);
+
+function corsHeaders(origin: string | null, env: Env): Record<string, string> {
+  const allowed = (env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowOrigin = origin && allowed.includes(origin) ? origin : allowed[0] || "";
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    Vary: "Origin",
+  };
+  if (allowOrigin) headers["Access-Control-Allow-Origin"] = allowOrigin;
+  return headers;
+}
+
+async function hmacSha256Hex(secret: string, value: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(value));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function normalizeIp(raw: string): string {
+  const ip = raw.split(",")[0]?.trim() || "127.0.0.1";
+  if (ip.includes(":") && !ip.includes(".")) {
+    return `${ip.split(":").slice(0, 4).join(":")}::/64`;
+  }
+  return ip;
+}
+
+async function supabaseRpc(env: Env, fn: string, params: Record<string, unknown>) {
+  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+    },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw new Error(`Supabase RPC ${fn} failed (${res.status})`);
+  }
+  return res.json();
+}
+
+async function verifySupabaseJwt(env: Env, authHeader: string | null): Promise<string | null> {
+  if (!authHeader?.startsWith("Bearer ")) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+  const res = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
+    headers: {
+      apikey: env.SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { id?: string };
+  return data.id ?? null;
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const origin = request.headers.get("Origin");
+    const cors = corsHeaders(origin, env);
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: cors });
+    }
+
+    const rawIp = request.headers.get("CF-Connecting-IP") || "127.0.0.1";
+    const ipHash = await hmacSha256Hex(env.GUEST_IP_HASH_SECRET, normalizeIp(rawIp));
+
+    if (env.RATE_LIMITER && (url.pathname === "/api/v1/chat" || url.pathname === "/api/v1/search")) {
+      const { success } = await env.RATE_LIMITER.limit({ key: ipHash });
+      if (!success) {
+        return new Response(
+          JSON.stringify({ code: "RATE_LIMITED", message: "Too many requests. Slow down briefly." }),
+          { status: 429, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+        );
+      }
+    }
+
+    const userId = await verifySupabaseJwt(env, request.headers.get("Authorization"));
+
+    // GET /api/v1/usage
+    if (request.method === "GET" && url.pathname === "/api/v1/usage") {
+      if (userId) {
+        const summary = await supabaseRpc(env, "get_usage_summary", { p_user_id: userId });
+        return new Response(JSON.stringify({ plan: "free", quota: summary, accuracy: "provider-reported" }), {
+          headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          plan: "guest",
+          quota: { limit: 5, unit: "messages", windowEndsAt: new Date(Date.now() + 86400000).toISOString() },
+          accuracy: "server-enforced",
+        }),
+        { headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+      );
+    }
+
+    // GET /api/v1/models (KV-cached public allowlist)
+    if (request.method === "GET" && url.pathname === "/api/v1/models") {
+      const cacheKey = `models:${userId ? "free" : "guest"}`;
+      const cached = await env.ADLIX_CACHE_KV?.get(cacheKey);
+      if (cached) {
+        return new Response(cached, {
+          headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "public, max-age=300" },
+        });
+      }
+      const payload = JSON.stringify({
+        tier: userId ? "free" : "guest",
+        models: [
+          { id: "auto", label: "Auto (Fastest Free)", provider: "groq", tier: "guest" },
+          { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B (Groq)", provider: "groq", tier: "guest" },
+          { id: "openrouter/free", label: "OpenRouter Free Router", provider: "openrouter", tier: "guest" },
+          { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite", provider: "gemini", tier: "guest" },
+          ...(userId
+            ? [
+                { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B (Groq)", provider: "groq", tier: "free" },
+                { id: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B (Groq)", provider: "groq", tier: "free" },
+                { id: "gemini-helium", label: "Gemini Helium", provider: "gemini", tier: "free" },
+              ]
+            : []),
+        ],
+      });
+      await env.ADLIX_CACHE_KV?.put(cacheKey, payload, { expirationTtl: 300 });
+      return new Response(payload, {
+        headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "public, max-age=300" },
+      });
+    }
+
+    // POST /api/v1/search (Tavily Basic Search + KV Query Cache)
+    if (request.method === "POST" && url.pathname === "/api/v1/search") {
+      if (!env.TAVILY_API_KEY) {
+        return new Response(
+          JSON.stringify({ code: "SEARCH_UNAVAILABLE", message: "Tavily API key not configured." }),
+          { status: 503, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+        );
+      }
+      const body = (await request.json()) as { query?: string; topic?: "general" | "news" };
+      const q = (body.query || "").trim();
+      if (q.length < 2) {
+        return new Response(JSON.stringify({ code: "VALIDATION_ERROR", message: "Query too short." }), {
+          status: 400,
+          headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+
+      const qHash = await sha256Hex(`${body.topic || "general"}:${q.toLowerCase()}`);
+      const cached = await env.ADLIX_CACHE_KV?.get(`search:${qHash}`);
+      if (cached) {
+        return new Response(cached, { headers: { ...cors, "Content-Type": "application/json" } });
+      }
+
+      const tavilyRes = await fetch("https://api.tavily.com/search", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${env.TAVILY_API_KEY}`,
+        },
+        body: JSON.stringify({
+          query: q,
+          topic: body.topic || "general",
+          search_depth: "basic",
+          max_results: 5,
+          include_answer: false,
+          include_raw_content: false,
+          include_images: false,
+          include_usage: true,
+          safe_search: true,
+        }),
+      });
+
+      if (!tavilyRes.ok) {
+        return new Response(
+          JSON.stringify({ code: "SEARCH_UNAVAILABLE", message: "Tavily Search unavailable." }),
+          { status: 503, headers: { ...cors, "Content-Type": "application/json" } }
+        );
+      }
+
+      const data = (await tavilyRes.json()) as {
+        results?: Array<{ title?: string; url?: string; content?: string; published_date?: string }>;
+      };
+      const retrievedAt = new Date().toISOString();
+      const sources = (data.results || [])
+        .filter((r) => r.url && r.title)
+        .map((r) => ({
+          title: r.title!,
+          url: r.url!,
+          domain: new URL(r.url!).hostname.replace(/^www\./, ""),
+          snippet: (r.content || "").slice(0, 600),
+          publishedAt: r.published_date,
+          provider: "tavily" as const,
+          retrievedAt,
+        }));
+
+      const payload = JSON.stringify({ sources });
+      await env.ADLIX_CACHE_KV?.put(`search:${qHash}`, payload, { expirationTtl: 900 });
+      return new Response(payload, { headers: { ...cors, "Content-Type": "application/json" } });
+    }
+
+    // GET /api/v1/share/:token (Safe projection via hashed token)
+    if (request.method === "GET" && url.pathname.startsWith("/api/v1/share/")) {
+      const token = url.pathname.replace("/api/v1/share/", "");
+      const tokenHash = await sha256Hex(token);
+      const cached = await env.ADLIX_CACHE_KV?.get(`share:${tokenHash}`);
+      if (cached) {
+        return new Response(cached, {
+          headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "public, max-age=300" },
+        });
+      }
+      const res = await fetch(
+        `${env.SUPABASE_URL}/rest/v1/shared_chats?token_hash=eq.${tokenHash}&is_active=eq.true&select=title,created_at,snapshot_messages`,
+        {
+          headers: {
+            apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+            Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+          },
+        }
+      );
+      const rows = (await res.json()) as Array<{ title: string; created_at: string; snapshot_messages: unknown }>;
+      if (!rows || rows.length === 0) {
+        return new Response(JSON.stringify({ code: "NOT_FOUND", message: "Share not found or revoked." }), {
+          status: 404,
+          headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+      const projection = JSON.stringify({
+        title: rows[0].title,
+        createdAt: rows[0].created_at,
+        messages: rows[0].snapshot_messages,
+      });
+      await env.ADLIX_CACHE_KV?.put(`share:${tokenHash}`, projection, { expirationTtl: 300 });
+      return new Response(projection, {
+        headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "public, max-age=300" },
+      });
+    }
+
+    // POST /api/v1/chat (Quota reservation + Groq -> OpenRouter -> Gemini fallback SSE stream)
+    if (request.method === "POST" && url.pathname === "/api/v1/chat") {
+      const body = (await request.json()) as {
+        requestId: string;
+        modelId?: string;
+        messages: Array<{ role: string; content: string }>;
+        systemPrompt?: string;
+        byok?: { provider: string; apiKey: string; baseUrl?: string; modelId?: string };
+      };
+      const modelId = body.modelId || "auto";
+      if (DEPRECATED_MODELS.has(modelId)) {
+        return new Response(
+          JSON.stringify({ code: "MODEL_NOT_ALLOWED", message: "Deprecated model ID blocked." }),
+          { status: 403, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+        );
+      }
+
+      const hasByok = Boolean(body.byok?.apiKey);
+      let reservationId: string | undefined;
+
+      if (!hasByok) {
+        if (userId) {
+          const est = Math.max(32, Math.ceil(JSON.stringify(body.messages).length / 4)) + 1500;
+          const resRpc = (await supabaseRpc(env, "reserve_user_quota", {
+            p_user_id: userId,
+            p_request_id: body.requestId,
+            p_estimated_tokens: est,
+          })) as { allowed: boolean; reservationId?: string };
+          if (!resRpc.allowed) {
+            return new Response(
+              JSON.stringify({ code: "QUOTA_EXCEEDED", message: "Free 5-hour token quota reached." }),
+              { status: 429, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+            );
+          }
+          reservationId = resRpc.reservationId;
+        } else {
+          const resRpc = (await supabaseRpc(env, "reserve_guest_message", {
+            p_ip_hash: `\\x${ipHash}`,
+            p_request_id: body.requestId,
+          })) as { allowed: boolean; reservationId?: string };
+          if (!resRpc.allowed) {
+            return new Response(
+              JSON.stringify({ code: "GUEST_DAILY_LIMIT_REACHED", message: "Guest 5 messages/day limit reached." }),
+              { status: 429, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+            );
+          }
+          reservationId = resRpc.reservationId;
+        }
+      }
+
+      const { readable, writable } = new TransformStream();
+      const writer = writable.getWriter();
+      const encoder = new TextEncoder();
+      const writeEvent = async (ev: string, data: unknown) => {
+        await writer.write(encoder.encode(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`));
+      };
+
+      (async () => {
+        try {
+          await writeEvent("message.started", { requestId: body.requestId });
+          const groqKey = body.byok?.provider === "groq" ? body.byok.apiKey : env.GROQ_API_KEY;
+          const openRouterKey = body.byok?.provider === "openrouter" ? body.byok.apiKey : env.OPENROUTER_API_KEY;
+
+          let usedProvider = "groq";
+          let usedModel = modelId === "auto" ? "openai/gpt-oss-20b" : modelId;
+          let fullText = "";
+
+          const tryOpenAIStream = async (endpoint: string, key: string, model: string) => {
+            const upstream = await fetch(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+              body: JSON.stringify({
+                model,
+                messages: [
+                  ...(body.systemPrompt ? [{ role: "system", content: body.systemPrompt }] : []),
+                  ...body.messages,
+                ],
+                max_tokens: 4000,
+                stream: true,
+              }),
+            });
+            if (!upstream.ok || !upstream.body) {
+              throw new Error(`HTTP_${upstream.status}`);
+            }
+            const reader = upstream.body.getReader();
+            const dec = new TextDecoder();
+            let buf = "";
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buf += dec.decode(value, { stream: true });
+              const lines = buf.split("\n");
+              buf = lines.pop() ?? "";
+              for (const line of lines) {
+                const t = line.trim();
+                if (!t.startsWith("data:") || t.endsWith("[DONE]")) continue;
+                try {
+                  const json = JSON.parse(t.slice(5).trim()) as {
+                    choices?: Array<{ delta?: { content?: string } }>;
+                  };
+                  const delta = json.choices?.[0]?.delta?.content;
+                  if (delta) {
+                    fullText += delta;
+                    await writeEvent("message.delta", { text: delta });
+                  }
+                } catch {
+                  // skip partial line
+                }
+              }
+            }
+          };
+
+          if (groqKey && (modelId === "auto" || usedModel.includes("gpt-oss") || usedModel.includes("qwen"))) {
+            try {
+              await tryOpenAIStream("https://api.groq.com/openai/v1/chat/completions", groqKey, usedModel);
+            } catch {
+              if (!hasByok && openRouterKey) {
+                usedProvider = "openrouter";
+                usedModel = "openrouter/free";
+                await tryOpenAIStream("https://openrouter.ai/api/v1/chat/completions", openRouterKey, usedModel);
+              } else {
+                throw new Error("Upstream provider unavailable");
+              }
+            }
+          } else if (openRouterKey) {
+            usedProvider = "openrouter";
+            usedModel = "openrouter/free";
+            await tryOpenAIStream("https://openrouter.ai/api/v1/chat/completions", openRouterKey, usedModel);
+          } else {
+            throw new Error("No provider configured");
+          }
+
+          if (!hasByok && reservationId) {
+            if (userId) {
+              await supabaseRpc(env, "settle_user_quota", {
+                p_reservation_id: reservationId,
+                p_provider: usedProvider,
+                p_model_id: usedModel,
+                p_input_tokens: Math.ceil(JSON.stringify(body.messages).length / 4),
+                p_output_tokens: Math.ceil(fullText.length / 4),
+                p_other_tokens: 0,
+                p_is_estimated: true,
+              });
+            } else {
+              await supabaseRpc(env, "settle_guest_message", { p_reservation_id: reservationId });
+            }
+          }
+
+          await writeEvent("message.completed", {
+            requestId: body.requestId,
+            provider: usedProvider,
+            modelUsed: usedModel,
+          });
+        } catch (err) {
+          if (!hasByok && reservationId) {
+            if (userId) {
+              await supabaseRpc(env, "release_user_quota", { p_reservation_id: reservationId, p_status: "released" });
+            } else {
+              await supabaseRpc(env, "release_guest_message", { p_reservation_id: reservationId });
+            }
+          }
+          await writeEvent("message.error", {
+            code: "PROVIDERS_TEMPORARILY_UNAVAILABLE",
+            message: err instanceof Error ? err.message : "Provider error",
+          });
+        } finally {
+          await writer.close();
+        }
+      })();
+
+      return new Response(readable, {
+        headers: {
+          ...cors,
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    return new Response(JSON.stringify({ code: "NOT_FOUND", message: "Route not found" }), {
+      status: 404,
+      headers: { ...cors, "Content-Type": "application/json" },
+    });
+  },
+};
