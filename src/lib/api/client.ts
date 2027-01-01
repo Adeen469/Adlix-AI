@@ -11,6 +11,26 @@ function getApiBaseUrl(): string {
   return configured.replace(/\/+$/, "");
 }
 
+const GUEST_ID_STORAGE_KEY = "adlix-guest-id";
+
+function guestIdHeaders(): Record<string, string> {
+  try {
+    const guestId = window.localStorage.getItem(GUEST_ID_STORAGE_KEY);
+    return guestId ? { "X-Guest-Id": guestId } : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveGuestId(guestId: unknown): void {
+  if (typeof guestId !== "string" || !guestId) return;
+  try {
+    window.localStorage.setItem(GUEST_ID_STORAGE_KEY, guestId);
+  } catch {
+    // localStorage unavailable; the cookie still carries the guest ID.
+  }
+}
+
 export interface StreamCallbacks {
   onStarted?: (data: { requestId: string }) => void;
   onDelta?: (text: string) => void;
@@ -42,11 +62,17 @@ export async function fetchModels(accessToken?: string): Promise<{
 
 export async function fetchUsage(accessToken?: string): Promise<UsageSummary> {
   const res = await fetch(`${getApiBaseUrl()}/api/v1/usage`, {
-    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+    headers: {
+      ...guestIdHeaders(),
+      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+    },
+    credentials: "include",
     cache: "no-store",
   });
   if (!res.ok) throw new Error("Failed to fetch usage");
-  return res.json();
+  const data = (await res.json()) as UsageSummary & { guestId?: string };
+  saveGuestId(data.guestId);
+  return data;
 }
 
 export async function streamChat(
@@ -55,6 +81,7 @@ export async function streamChat(
   options: { accessToken?: string; signal?: AbortSignal }
 ): Promise<void> {
   const headers: Record<string, string> = {
+    ...guestIdHeaders(),
     "Content-Type": "application/json",
   };
   if (options.accessToken) {
@@ -65,6 +92,7 @@ export async function streamChat(
     method: "POST",
     headers,
     body: JSON.stringify(payload),
+    credentials: "include",
     signal: options.signal,
   });
 
