@@ -12,6 +12,7 @@ import {
   LogOut,
   Monitor,
   Moon,
+  User as UserIcon,
   Plus,
   RotateCcw,
   Shield,
@@ -61,6 +62,7 @@ interface SettingsModalProps {
 }
 
 const TABS = [
+  { id: "profile", label: "Profile", icon: UserIcon },
   { id: "general", label: "General", icon: Monitor },
   { id: "memory", label: "Memory", icon: Brain },
   { id: "providers", label: "Providers (BYOK)", icon: KeyRound },
@@ -104,6 +106,55 @@ export function SettingsModal({
   const [vaultPass, setVaultPass] = useState("");
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+  const [profile, setProfile] = useState<{ email: string; display_name?: string; avatar?: string | null } | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarMsg, setAvatarMsg] = useState("");
+
+  React.useEffect(() => {
+    if (!open) return;
+    const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+    fetch(`${apiBase}/api/v1/auth/me`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => { if (data?.user) setProfile(data.user); })
+      .catch(() => {});
+  }, [open]);
+
+  const handleAvatarFile = async (file: File) => {
+    if (file.size > 5 * 1024 * 1024) {
+      setAvatarMsg("Photo 5 MB se badi hai. Choti photo choose karo.");
+      return;
+    }
+    setAvatarBusy(true);
+    setAvatarMsg("");
+    try {
+      const bitmap = await createImageBitmap(file);
+      const size = 512;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("canvas");
+      const side = Math.min(bitmap.width, bitmap.height);
+      ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, size, size);
+      const image = canvas.toDataURL("image/jpeg", 0.85);
+      const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+      const res = await fetch(`${apiBase}/api/v1/auth/avatar`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Upload failed");
+      setProfile((p) => (p ? { ...p, avatar: data.avatar || image } : p));
+      setAvatarMsg("Photo update ho gayi.");
+    } catch (err) {
+      setAvatarMsg(err instanceof Error ? err.message : "Photo upload nahi hui.");
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
 
   React.useEffect(() => {
     if (open && initialTab) setTab(initialTab);
@@ -167,6 +218,73 @@ export function SettingsModal({
 
         {/* Content */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5 text-sm">
+
+          {tab === "profile" && (
+            <div className="space-y-5">
+              <div>
+                <h3 className="font-display text-sm font-semibold">Profile</h3>
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  Your photo and account details.
+                </p>
+              </div>
+              {profile || userEmail ? (
+                <div className="flex items-center gap-4">
+                  {profile?.avatar ? (
+                    <img
+                      src={profile.avatar}
+                      alt="Profile photo"
+                      referrerPolicy="no-referrer"
+                      className="h-20 w-20 shrink-0 rounded-full border border-[var(--border)] object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full bg-[#10a37f] text-2xl font-semibold text-white">
+                      {(profile?.display_name || profile?.email || userEmail || "?")[0]?.toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold">
+                      {profile?.display_name || profile?.email || userEmail}
+                    </div>
+                    <div className="truncate text-xs text-[var(--muted-foreground)]">
+                      {profile?.email || userEmail}
+                    </div>
+                    <div className="text-xs text-[var(--muted-foreground)]">Free</div>
+                    <button
+                      type="button"
+                      disabled={avatarBusy}
+                      onClick={() => avatarInputRef.current?.click()}
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      {avatarBusy ? "Uploading..." : "Change photo"}
+                    </button>
+                    <input
+                      ref={avatarInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) void handleAvatarFile(file);
+                      }}
+                    />
+                    <div className="mt-1.5 text-[11px] text-[var(--muted-foreground)]">
+                      JPG, PNG or WebP, up to 5 MB. Badi photo compress ho jayegi.
+                    </div>
+                    {avatarMsg && (
+                      <div className="mt-1.5 text-[11px] text-[var(--muted-foreground)]">{avatarMsg}</div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-xs text-[var(--muted-foreground)]">
+                  Sign in to see your profile.
+                </div>
+              )}
+            </div>
+          )}
+
           {tab === "general" && (
             <div className="space-y-5">
               <div>
