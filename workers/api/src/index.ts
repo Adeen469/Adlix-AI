@@ -96,7 +96,8 @@ function corsHeaders(origin: string | null, env?: Partial<Env> | null): Record<s
   const allowOrigin = origin && allowed.includes(origin) ? origin : allowed[0] || "";
   const headers: Record<string, string> = {
     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Guest-Id",
+    "Access-Control-Allow-Credentials": "true",
     Vary: "Origin",
   };
   if (allowOrigin) headers["Access-Control-Allow-Origin"] = allowOrigin;
@@ -120,6 +121,35 @@ async function hmacSha256Hex(secret: string, value: string): Promise<string> {
   return Array.from(new Uint8Array(sig))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+async function resolveGuestId(
+  request: Request,
+  env: Env
+): Promise<{ guestId: string; signed: string }> {
+  const secret = resolveGuestIpHashSecret(env);
+  const cookie = request.headers.get("Cookie") || "";
+  const cookieMatch = cookie.match(/(?:^|;\s*)adlix_guest=([^;]+)/);
+  const candidates = [
+    cookieMatch ? decodeURIComponent(cookieMatch[1]) : "",
+    request.headers.get("X-Guest-Id") || "",
+  ];
+  for (const candidate of candidates) {
+    const dot = candidate.lastIndexOf(".");
+    if (dot <= 0) continue;
+    const id = candidate.slice(0, dot);
+    const sig = candidate.slice(dot + 1);
+    if (!/^[0-9a-f-]{36}$/i.test(id) || !/^[0-9a-f]{64}$/i.test(sig)) continue;
+    const expected = await hmacSha256Hex(secret, `guest-id:${id}`);
+    if (expected === sig) return { guestId: id, signed: candidate };
+  }
+  const guestId = crypto.randomUUID();
+  const sig = await hmacSha256Hex(secret, `guest-id:${guestId}`);
+  return { guestId, signed: `${guestId}.${sig}` };
+}
+
+function guestCookieHeader(signed: string): string {
+  return `adlix_guest=${encodeURIComponent(signed)}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=None`;
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -225,9 +255,11 @@ export default {
           headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
         });
       }
+      const guest = await resolveGuestId(request, env);
       return new Response(
         JSON.stringify({
           plan: "guest",
+          guestId: guest.signed,
           quota: {
             limit: 5,
             used: 0,
@@ -243,7 +275,14 @@ export default {
           },
           accuracy: "server-enforced",
         }),
-        { headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+        {
+          headers: {
+            ...cors,
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+            "Set-Cookie": guestCookieHeader(guest.signed),
+          },
+        }
       );
     }
 
@@ -424,8 +463,13 @@ export default {
           }
           reservationId = resRpc.reservationId;
         } else {
+          const guest = await resolveGuestId(request, env);
+          const guestHash = await hmacSha256Hex(
+            resolveGuestIpHashSecret(env),
+            `guest-quota:${guest.guestId}`
+          );
           const resRpc = (await supabaseRpc(env, "reserve_guest_message", {
-            p_ip_hash: `\\x${ipHash}`,
+            p_ip_hash: `\\x${guestHash}`,
             p_request_id: body.requestId,
           })) as { allowed: boolean; reservationId?: string; remaining?: number; limit?: number };
           const limit = typeof resRpc.limit === "number" && resRpc.limit > 0 ? resRpc.limit : 5;
@@ -624,7 +668,8 @@ export default {
         } catch {
           cors = {
             "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-            "Access-Control-Allow-Headers": "Content-Type, Authorization",
+            "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Guest-Id",
+    "Access-Control-Allow-Credentials": "true",
             Vary: "Origin",
           };
         }
