@@ -189,12 +189,26 @@ export function TopBar({
                   {byokCredentials.map((cred) => {
                     const isSelected = selectedByokProvider === cred.provider;
                     const expanded = byokOpenProvider === cred.provider;
-                    const providerModels = models.filter(
-                      (m) => m.provider === cred.provider && m.id !== "auto"
-                    );
+                    const BYOK_MODELS: Record<string, Array<{ id: string; label: string }>> = {
+                      groq: [
+                        { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B (Groq)" },
+                        { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B (Groq)" },
+                        { id: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B (Groq)" },
+                      ],
+                      openrouter: [
+                        { id: "openrouter/free", label: "OpenRouter Free Router" },
+                      ],
+                      gemini: [
+                        { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
+                        { id: "gemini-helium", label: "Gemini Helium" },
+                        { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+                      ],
+                      custom: [],
+                    };
+                    const providerModels = BYOK_MODELS[cred.provider] ?? [];
                     const modelOptions = [
                       { id: "auto", label: "Auto (provider default)" },
-                      ...providerModels.map((m) => ({ id: m.id, label: m.label })),
+                      ...providerModels,
                       ...(cred.modelId &&
                       !providerModels.some((m) => m.id === cred.modelId)
                         ? [{ id: cred.modelId, label: cred.modelId }]
@@ -253,9 +267,6 @@ export function TopBar({
                         </div>
                         {expanded && (
                           <div className="ml-6 space-y-0.5 border-l border-[var(--border)] pl-2">
-                            <div className="px-2 py-1 text-[11px] text-[var(--muted-foreground)]">
-                              BYOK › {cred.provider} › model
-                            </div>
                             {modelOptions.map((opt) => {
                               const optSelected =
                                 isSelected && selectedModelId === opt.id;
