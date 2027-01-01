@@ -353,12 +353,12 @@ export function SettingsModal({
         value={tab}
         onValueChange={setTab}
         orientation="vertical"
-        className="flex min-h-[460px] flex-col md:flex-row"
+        className="flex h-[min(72vh,640px)] flex-col md:flex-row"
       >
         {/* Left Nav with Animate UI Sliding Tab Indicator */}
         <RadixTabs.List
           aria-label="Settings sections"
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--sidebar)] p-2.5 md:w-52 md:flex-col md:border-b-0 md:border-r"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--sidebar)] p-2.5 md:w-52 md:flex-col md:overflow-x-hidden md:overflow-y-auto md:border-b-0 md:border-r"
         >
           {TABS.map((t) => {
             const Icon = t.icon;
@@ -389,7 +389,7 @@ export function SettingsModal({
         </RadixTabs.List>
 
         {/* Content */}
-        <div className="flex-1 space-y-5 overflow-y-auto p-5 text-sm">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 text-sm">
 
           {tab === "profile" && (
             <div className="space-y-5">
