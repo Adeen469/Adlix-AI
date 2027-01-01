@@ -2,7 +2,6 @@ import type { Metadata, Viewport } from "next";
 import Script from "next/script";
 import { DM_Sans, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
-import { ReverseSplash, SplashScreen } from "@/components/adlix/SplashScreen";
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ["latin"],
@@ -69,8 +68,6 @@ export default function RootLayout({
     >
       <body className="min-h-screen bg-[var(--background)] text-[var(--foreground)] antialiased selection:bg-[#10a37f]/30">
         <Script src="/extension-guard.js" strategy="beforeInteractive" />
-        <SplashScreen />
-        <ReverseSplash />
         {children}
       </body>
     </html>
