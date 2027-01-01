@@ -987,27 +987,6 @@ export function Sidebar({
                     <button
                       type="button"
                       role="menuitem"
-                      disabled={avatarBusy}
-                      onClick={() => avatarInputRef.current?.click()}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors disabled:opacity-50"
-                    >
-                      <UserIcon className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-                      {avatarBusy ? "Uploading photo..." : "Change photo"}
-                    </button>
-                    <input
-                      ref={avatarInputRef}
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = "";
-                        if (file) void handleAvatarFile(file);
-                      }}
-                    />
-                    <button
-                      type="button"
-                      role="menuitem"
                       onClick={() => {
                         setProfileMenuOpen(false);
                         onOpenSettings("general");
