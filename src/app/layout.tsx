@@ -25,9 +25,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://adlix.adeengamers946.workers.dev"),
+  metadataBase: new URL("https://ai.adlix.workers.dev"),
   title: "Adlix AI — Free AI Chat Workspace",
-  alternates: { canonical: "https://adlix.adeengamers946.workers.dev/" },
+  alternates: { canonical: "https://ai.adlix.workers.dev/" },
   manifest: "/manifest.json",
   icons: {
     icon: [
@@ -41,7 +41,7 @@ export const metadata: Metadata = {
     "Adlix AI is a free AI chat workspace with fast streaming, multiple AI models, web search, canvas, projects, memory, and cloud sync.",
   openGraph: {
     title: "Adlix AI — Free AI Chat Workspace",
-    url: "https://adlix.adeengamers946.workers.dev/",
+    url: "https://ai.adlix.workers.dev/",
     siteName: "Adlix AI",
     images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "Adlix AI" }],
     description:
@@ -84,7 +84,7 @@ export default function RootLayout({
               "@context": "https://schema.org",
               "@type": "WebApplication",
               name: "Adlix AI",
-              url: "https://adlix.adeengamers946.workers.dev/",
+              url: "https://ai.adlix.workers.dev/",
               applicationCategory: "ChatApplication",
               offers: { "@type": "Offer", price: "0" },
             }),
