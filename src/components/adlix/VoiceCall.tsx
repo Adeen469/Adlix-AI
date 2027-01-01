@@ -62,7 +62,10 @@ export function VoiceCall({ open, onClose, onSend, isStreaming, lastAssistantTex
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: next }),
+        body: JSON.stringify({
+          text: next,
+          voice: (() => { try { return window.localStorage.getItem("adlix-voice") || "troy"; } catch { return "troy"; } })(),
+        }),
       });
       if (!res.ok) throw new Error("tts failed");
       const blob = await res.blob();

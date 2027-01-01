@@ -275,8 +275,13 @@ export default {
           status: 503, headers: { ...cors, "Content-Type": "application/json" },
         });
       }
-      const body = (await request.json().catch(() => ({}))) as { text?: string };
+      const body = (await request.json().catch(() => ({}))) as { text?: string; voice?: string };
       const text = String(body.text || "").slice(0, 1500).trim();
+      const voice = ["troy", "austin", "daniel", "hannah", "autumn", "diana"].includes(
+        String(body.voice || "")
+      )
+        ? String(body.voice)
+        : "troy";
       if (!text) {
         return new Response(JSON.stringify({ code: "EMPTY_TEXT" }), {
           status: 400, headers: { ...cors, "Content-Type": "application/json" },
@@ -290,7 +295,7 @@ export default {
         },
         body: JSON.stringify({
           model: "canopylabs/orpheus-v1-english",
-          voice: "troy",
+          voice,
           input: text,
           response_format: "wav",
         }),

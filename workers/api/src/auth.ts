@@ -273,7 +273,7 @@ export async function sessionUser(env: AuthEnv, request: Request) {
   if (!session || new Date(session.expires_at).getTime() < Date.now()) return null;
   let users: any[];
   try {
-    users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status,avatar_url,avatar_data,email_otp_2fa,totp_enabled&limit=1`);
+    users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status,avatar_url,avatar_data,email_otp_2fa,totp_enabled,signin_alerts&limit=1`);
   } catch {
     users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status&limit=1`);
   }
@@ -599,7 +599,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
 
     const session = await createSession(env, user.id);
     const info = requestInfo(request);
-    await sendMail(
+    if (user.signin_alerts !== false) await sendMail(
       env,
       user.email,
       "New sign-in to your Adlix account",
@@ -790,6 +790,16 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       body: JSON.stringify({ email_otp_2fa: enable }),
     });
     return json({ ok: true, emailOtp: enable });
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/notifications") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const enable = Boolean(body.signinAlerts);
+    await db(env, `adlix_users?id=eq.${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ signin_alerts: enable }),
+    });
+    return json({ ok: true, signinAlerts: enable });
   }
   if (request.method === "POST" && path === "/api/v1/auth/2fa/totp/setup") {
     const user = await sessionUser(env, request);

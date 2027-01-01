@@ -3,6 +3,8 @@
 import React, { useRef, useState } from "react";
 import {
   Archive,
+  AudioLines,
+  Bell,
   Brain,
   Database,
   Download,
@@ -69,6 +71,8 @@ const TABS = [
   { id: "memory", label: "Personalization", icon: Brain },
   { id: "providers", label: "API Keys (BYOK)", icon: KeyRound },
   { id: "usage", label: "Usage", icon: Gauge },
+  { id: "notifications", label: "Notifications", icon: Bell },
+  { id: "speech", label: "Speech", icon: AudioLines },
   { id: "archived", label: "Archived chats", icon: Archive },
   { id: "data", label: "Data controls", icon: Database },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
@@ -124,6 +128,12 @@ export function SettingsModal({
   const [securityMsg, setSecurityMsg] = useState("");
   const [securityBusy, setSecurityBusy] = useState(false);
 
+  const [signinAlerts, setSigninAlerts] = useState<boolean | null>(null);
+  const [notifMsg, setNotifMsg] = useState("");
+  const [voice, setVoice] = useState<string>(() => {
+    try { return window.localStorage.getItem("adlix-voice") || "troy"; } catch { return "troy"; }
+  });
+
   const apiBase = () => process.env.NEXT_PUBLIC_API_BASE_URL || "";
   const loadTwoFa = () => {
     fetch(`${apiBase()}/api/v1/auth/2fa`, { credentials: "include" })
@@ -132,6 +142,34 @@ export function SettingsModal({
       .catch(() => {});
   };
   React.useEffect(() => { if (open && tab === "security") loadTwoFa(); }, [open, tab]);
+  React.useEffect(() => {
+    if (open && tab === "notifications") {
+      fetch(`${apiBase()}/api/v1/auth/me`, { credentials: "include" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => { if (data?.ok) setSigninAlerts(data.user.signin_alerts !== false); })
+        .catch(() => {});
+    }
+  }, [open, tab]);
+
+  const toggleSigninAlerts = async (enable: boolean) => {
+    setNotifMsg("");
+    try {
+      const res = await fetch(`${apiBase()}/api/v1/auth/notifications`, {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ signinAlerts: enable }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not update.");
+      setSigninAlerts(data.signinAlerts);
+      setNotifMsg(enable ? "Sign-in alert emails are on." : "Sign-in alert emails are off.");
+    } catch (e) { setNotifMsg(e instanceof Error ? e.message : "Could not update."); }
+  };
+
+  const chooseVoice = (v: string) => {
+    setVoice(v);
+    try { window.localStorage.setItem("adlix-voice", v); } catch {}
+  };
 
   const toggleEmailOtp = async (enable: boolean) => {
     setSecurityBusy(true); setSecurityMsg("");
@@ -848,6 +886,70 @@ export function SettingsModal({
               })() : (
                 <p className="text-xs text-[var(--muted-foreground)]">Loading quota telemetry...</p>
               )}
+            </div>
+          )}
+
+          {tab === "notifications" && (
+            <div className="space-y-5">
+              <div>
+                <h3 className="font-display text-sm font-semibold">Notifications</h3>
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  Emails Adlix sends about your account.
+                </p>
+              </div>
+              <div className="flex items-center justify-between rounded-xl border border-[var(--border)] px-4 py-3">
+                <div>
+                  <div className="text-xs font-semibold">Sign-in alerts</div>
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    Email me when my account signs in, with location and device.
+                  </div>
+                </div>
+                <RadixSwitch.Root
+                  checked={signinAlerts !== false}
+                  disabled={signinAlerts === null}
+                  onCheckedChange={toggleSigninAlerts}
+                  aria-label="Sign-in alert emails"
+                  className="relative h-6 w-11 shrink-0 rounded-full bg-[var(--surface-elevated)] data-[state=checked]:bg-[#10a37f] transition-colors disabled:opacity-50"
+                >
+                  <RadixSwitch.Thumb className="block h-5 w-5 translate-x-0.5 rounded-full bg-white shadow transition-transform data-[state=checked]:translate-x-[22px]" />
+                </RadixSwitch.Root>
+              </div>
+              {notifMsg && <p className="text-xs text-[var(--muted-foreground)]">{notifMsg}</p>}
+            </div>
+          )}
+
+          {tab === "speech" && (
+            <div className="space-y-5">
+              <div>
+                <h3 className="font-display text-sm font-semibold">Speech</h3>
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  Voice Adlix uses on calls.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {[
+                  { id: "troy", label: "Troy" },
+                  { id: "austin", label: "Austin" },
+                  { id: "daniel", label: "Daniel" },
+                  { id: "hannah", label: "Hannah" },
+                  { id: "autumn", label: "Autumn" },
+                  { id: "diana", label: "Diana" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => chooseVoice(opt.id)}
+                    className={cn(
+                      "rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors",
+                      voice === opt.id
+                        ? "border-[#10a37f] bg-[#10a37f]/10 text-[#10a37f]"
+                        : "border-[var(--border)] hover:bg-[var(--surface-hover)]"
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
