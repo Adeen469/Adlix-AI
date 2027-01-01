@@ -386,10 +386,15 @@ export default {
     // behaviour preferences from the user's own message, so future
     // answers adapt to them. Sensitive data is never stored.
     if (request.method === "POST" && url.pathname === "/api/v1/memory/learn") {
-      if (!userId) return json({ ok: false }, 401, cors);
+      const json = (data: unknown, status = 200) =>
+        new Response(JSON.stringify(data), {
+          status,
+          headers: { ...cors, "Content-Type": "application/json" },
+        });
+      if (!userId) return json({ ok: false }, 401);
       const learnBody = (await request.json().catch(() => ({}))) as any;
       const text = String(learnBody.text || "").slice(0, 2000).trim();
-      if (text.length < 12 || !env.GROQ_API_KEY) return json({ ok: true, learned: [] }, 200, cors);
+      if (text.length < 12 || !env.GROQ_API_KEY) return json({ ok: true, learned: [] });
       try {
         const ai = await fetch("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
@@ -411,7 +416,7 @@ export default {
             ],
           }),
         });
-        if (!ai.ok) return json({ ok: true, learned: [] }, 200, cors);
+        if (!ai.ok) return json({ ok: true, learned: [] });
         const data = (await ai.json()) as any;
         const raw = String(data?.choices?.[0]?.message?.content || "[]");
         const match = raw.match(/\[[\s\S]*\]/);
@@ -422,7 +427,7 @@ export default {
               .filter(Boolean)
               .slice(0, 3)
           : [];
-        if (facts.length === 0) return json({ ok: true, learned: [] }, 200, cors);
+        if (facts.length === 0) return json({ ok: true, learned: [] });
         const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || "";
         const existingRes = await fetch(
           `${env.SUPABASE_URL}/rest/v1/memories?user_id=eq.${userId}&select=content&order=created_at.desc&limit=50`,
@@ -444,9 +449,9 @@ export default {
             body: JSON.stringify(fresh.map((content) => ({ user_id: userId, content }))),
           });
         }
-        return json({ ok: true, learned: fresh }, 200, cors);
+        return json({ ok: true, learned: fresh });
       } catch {
-        return json({ ok: true, learned: [] }, 200, cors);
+        return json({ ok: true, learned: [] });
       }
     }
 
