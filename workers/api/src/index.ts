@@ -838,7 +838,6 @@ export default {
                         usedModel,
                         "openai/gpt-oss-20b",
                         "openai/gpt-oss-120b",
-                        "llama-3.3-70b-versatile",
                       ].filter((m, i, a) => a.indexOf(m) === i)
                     : [usedModel];
                 for (const model of ladder) {
@@ -871,7 +870,9 @@ export default {
               }
               if (status === "429") {
                 throw new Error(
-                  `Your ${byok.provider} key hit its rate limit (HTTP 429).${detail ? ` ${detail}` : " Try again in a bit."}`
+                  byok.provider === "groq"
+                    ? "Your Groq key's daily limit is finished on both GPT-OSS models. It resets within a day, or add another provider key in Settings > API Keys."
+                    : `Your ${byok.provider} key hit its rate limit (HTTP 429).${detail ? ` ${detail}` : " Try again in a bit."}`
                 );
               }
               throw new Error(
