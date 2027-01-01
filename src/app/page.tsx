@@ -151,6 +151,7 @@ export default function AdlixWorkspacePage() {
   const [userDisplayName, setUserDisplayName] = useState<string | null>(null);
   const [userAvatarUrl, setUserAvatarUrl] = useState<string | null>(null);
   const [authInitialError, setAuthInitialError] = useState("");
+  const [authChecked, setAuthChecked] = useState(false);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
 
   const authUserRef = useRef<User | null>(null);
@@ -344,6 +345,27 @@ export default function AdlixWorkspacePage() {
 
 
 
+
+  // Settings URL sync: /?settings=<tab>
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get("settings");
+    if (tab !== null) {
+      if (tab) setSettingsTab(tab);
+      setSettingsOpen(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (settingsOpen) {
+      window.history.replaceState({}, "", `${window.location.pathname}?settings=${settingsTab}`);
+    } else if (new URLSearchParams(window.location.search).has("settings")) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, [settingsOpen, settingsTab]);
+
   // Deep link: /?login, /?register, /?forgot opens the auth card
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -360,7 +382,9 @@ export default function AdlixWorkspacePage() {
     fetch(`${apiBase}/api/v1/auth/me`, { credentials: "include" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (cancelled || !data?.user) return;
+        if (cancelled) return;
+        setAuthChecked(true);
+        if (!data?.user) return;
         setUserEmail(data.user.email || null);
         setUserId(data.user.id || null);
         setUserDisplayName(data.user.display_name || null);
@@ -368,7 +392,7 @@ export default function AdlixWorkspacePage() {
         setAuthInitialError("");
         setAuthOpen(false);
       })
-      .catch(() => {});
+      .catch(() => { if (!cancelled) setAuthChecked(true); });
     return () => {
       cancelled = true;
     };
@@ -1414,6 +1438,40 @@ export default function AdlixWorkspacePage() {
       visibleCount,
     });
   }, [conversations, activeFolderFilter, hydrated, hasInitialLoadFinished, isCloudSyncing]);
+
+  if (!authChecked) {
+    return (
+      <div className="flex h-screen w-full overflow-hidden bg-[var(--background)]" aria-busy="true" aria-label="Loading Adlix">
+        <div className="hidden w-64 shrink-0 flex-col gap-3 border-r border-[var(--border)] p-4 md:flex">
+          <div className="h-8 w-28 animate-pulse rounded-lg bg-[var(--surface-elevated)]" />
+          <div className="mt-4 h-9 w-full animate-pulse rounded-xl bg-[var(--surface-elevated)]" />
+          <div className="h-9 w-full animate-pulse rounded-xl bg-[var(--surface-elevated)]" />
+          <div className="mt-6 space-y-2">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-8 w-full animate-pulse rounded-lg bg-[var(--surface-elevated)]" style={{ animationDelay: `${i * 120}ms` }} />
+            ))}
+          </div>
+          <div className="mt-auto flex items-center gap-2.5">
+            <div className="h-8 w-8 animate-pulse rounded-full bg-[var(--surface-elevated)]" />
+            <div className="flex-1 space-y-1.5">
+              <div className="h-3 w-24 animate-pulse rounded bg-[var(--surface-elevated)]" />
+              <div className="h-3 w-16 animate-pulse rounded bg-[var(--surface-elevated)]" />
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-6 px-6">
+          <div className="h-12 w-12 animate-pulse rounded-full bg-[var(--surface-elevated)]" />
+          <div className="h-8 w-72 max-w-full animate-pulse rounded-lg bg-[var(--surface-elevated)]" />
+          <div className="h-28 w-full max-w-2xl animate-pulse rounded-3xl bg-[var(--surface-elevated)]" />
+          <div className="grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="h-16 animate-pulse rounded-2xl bg-[var(--surface-elevated)]" style={{ animationDelay: `${i * 120}ms` }} />
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">

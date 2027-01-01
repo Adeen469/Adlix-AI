@@ -97,7 +97,13 @@ export function SettingsModal({
   onOpenAuth,
   onSignOut,
 }: SettingsModalProps) {
-  const [tab, setTab] = useState(initialTab);
+  const [tab, setTabState] = useState(initialTab);
+  const setTab = (t: string) => {
+    setTabState(t);
+    if (typeof window !== "undefined") {
+      window.history.replaceState({}, "", `${window.location.pathname}?settings=${t}`);
+    }
+  };
   const [memoryDraft, setMemoryDraft] = useState("");
   const [byokProvider, setByokProvider] = useState<ByokCredential["provider"]>("groq");
   const [byokKey, setByokKey] = useState("");
