@@ -421,8 +421,32 @@ export default function AdlixWorkspacePage() {
         usageRes.value,
         userId ? "free" : "guest"
       );
-      platformAdapter.writeLocalJson(STORAGE_KEYS.usage, normalized);
-      setUsage(normalized);
+      setUsage((prev) => {
+        if (!userId) {
+          const cached = platformAdapter.readLocalJson<unknown>(STORAGE_KEYS.usage, null);
+          const knownUsed = Math.max(
+            prev ? normalizeUsageSummary(prev, "guest").quota.used : 0,
+            cached ? normalizeUsageSummary(cached, "guest").quota.used : 0
+          );
+          if (knownUsed > normalized.quota.used) {
+            const merged = normalizeUsageSummary(
+              {
+                ...normalized,
+                quota: {
+                  ...normalized.quota,
+                  used: knownUsed,
+                  remaining: Math.max(0, normalized.quota.limit - knownUsed),
+                },
+              },
+              "guest"
+            );
+            platformAdapter.writeLocalJson(STORAGE_KEYS.usage, merged);
+            return merged;
+          }
+        }
+        platformAdapter.writeLocalJson(STORAGE_KEYS.usage, normalized);
+        return normalized;
+      });
     } else {
       // Keep last known localStorage value, or 0 / 5 for a new guest
       setUsage((prev) => {
