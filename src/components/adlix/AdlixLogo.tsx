@@ -6,29 +6,24 @@ interface AdlixMarkProps {
   monochrome?: boolean;
 }
 
-/**
- * Adlix geometric monogram: precision-tapered architectural "A" arch
- * paired with an emerald keystone chevron representing convergent intelligence.
- */
+/** Exact Adlix logo: charcoal rounded square, white left stroke,
+ * emerald-gradient right stroke and centre dot. */
 export function AdlixMark({ className = "h-5 w-5", monochrome = false }: AdlixMarkProps) {
   return (
-    <svg
-      viewBox="0 0 32 32"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      className={cn("shrink-0", className)}
-      aria-hidden="true"
-    >
-      {/* Primary architectural "A" arch */}
-      <path
-        d="M14.25 4.4C14.75 3.3 15.35 2.9 16 2.9C16.65 2.9 17.25 3.3 17.75 4.4L27.45 27.1C27.75 27.8 27.25 28.6 26.45 28.6H23.05C22.42 28.6 21.88 28.22 21.65 27.64L16 12.1L10.35 27.64C10.12 28.22 9.58 28.6 8.95 28.6H5.55C4.75 28.6 4.25 27.8 4.55 27.1L14.25 4.4Z"
-        fill="currentColor"
-      />
-      {/* Signature emerald keystone chevron bridge */}
-      <path
-        d="M16 17.6L20.1 22.35L18.45 24.05L16 21.35L13.55 24.05L11.9 22.35L16 17.6Z"
-        fill={monochrome ? "currentColor" : "#10A37F"}
-      />
+    <svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg" className={cn("shrink-0", className)} role="img" aria-label="Adlix">
+      <defs>
+        <linearGradient id="adlix-emerald" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#34D399" />
+          <stop offset="100%" stopColor="#059669" />
+        </linearGradient>
+      </defs>
+      <rect width="512" height="512" rx="116" fill="#1F1F1F" />
+      <path d="M118 424 L238 128" fill="none" stroke="#FFFFFF" strokeWidth="72" strokeLinecap="round" />
+      <path d="M238 128 Q256 84 300 104 L398 424" fill="none" stroke={monochrome ? "#FFFFFF" : "url(#adlix-emerald)"} strokeWidth="72" strokeLinecap="round" />
+      <circle cx="256" cy="280" r="34" fill={monochrome ? "#FFFFFF" : "#10B981"} />
     </svg>
   );
 }
+
+export const AdlixLogo = AdlixMark;
+export default AdlixMark;
