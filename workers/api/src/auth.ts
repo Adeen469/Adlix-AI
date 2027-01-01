@@ -140,7 +140,7 @@ async function sendMail(env: AuthEnv, to: string, subject: string, html: string)
     await cmd("AUTH LOGIN");
     await cmd(btoa(env.GMAIL_USER));
     const authReply = await cmd(btoa(env.GMAIL_APP_PASSWORD.replace(/\s/g, "")));
-    if (!authReply.startsWith("235")) throw new Error("gmail auth failed");
+    if (!authReply.startsWith("235")) throw new Error("gmail auth failed: " + authReply.slice(0, 120));
     await cmd(`MAIL FROM:<${env.GMAIL_USER}>`);
     await cmd(`RCPT TO:<${to}>`);
     await cmd("DATA");
@@ -158,7 +158,8 @@ async function sendMail(env: AuthEnv, to: string, subject: string, html: string)
     await cmd("QUIT");
     await socket.close();
     return dataReply.startsWith("250");
-  } catch {
+  } catch (err) {
+    console.log("sendMail failed:", String(err).slice(0, 300));
     return false;
   }
 }
