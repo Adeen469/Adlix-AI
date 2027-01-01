@@ -22,7 +22,9 @@ export interface Env {
   RATE_LIMITER?: RateLimiterLike;
 }
 
-const FALLBACK_GUEST_IP_HASH_SECRET = "adlix-internal-guest-ip-hmac-fallback-v1";
+export interface ExecutionContextLike {
+  waitUntil(promise: Promise<unknown>): void;
+}
 
 export const REQUIRED_HEALTH_ENV_VARS = [
   "GROQ_API_KEY",
@@ -45,7 +47,7 @@ export function resolveGuestIpHashSecret(env?: Partial<Env> | null): string {
   ) {
     return env.SUPABASE_SERVICE_ROLE_KEY;
   }
-  return FALLBACK_GUEST_IP_HASH_SECRET;
+  return "";
 }
 
 export function getEnvHealthReport(env?: Partial<Env> | null): {
@@ -103,10 +105,10 @@ function corsHeaders(origin: string | null, env?: Partial<Env> | null): Record<s
 
 async function hmacSha256Hex(secret: string, value: string): Promise<string> {
   const enc = new TextEncoder();
-  const effectiveSecret =
-    typeof secret === "string" && secret.trim().length > 0
-      ? secret
-      : FALLBACK_GUEST_IP_HASH_SECRET;
+  if (typeof secret !== "string" || secret.trim().length === 0) {
+    throw new Error("GUEST_IP_HASH_SECRET is not configured");
+  }
+  const effectiveSecret = secret;
   const key = await crypto.subtle.importKey(
     "raw",
     enc.encode(effectiveSecret),
@@ -169,7 +171,7 @@ async function verifySupabaseJwt(env: Env, authHeader: string | null): Promise<s
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContextLike): Promise<Response> {
     let cors: Record<string, string> = {};
     try {
       const origin = request.headers.get("Origin");
@@ -260,12 +262,13 @@ export default {
           { id: "auto", label: "Auto (Fastest Free)", provider: "groq", tier: "guest" },
           { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B (Groq)", provider: "groq", tier: "guest" },
           { id: "openrouter/free", label: "OpenRouter Free Router", provider: "openrouter", tier: "guest" },
-          { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite", provider: "gemini", tier: "guest" },
+          { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite", provider: "gemini", tier: "guest" },
           ...(userId
             ? [
                 { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B (Groq)", provider: "groq", tier: "free" },
                 { id: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B (Groq)", provider: "groq", tier: "free" },
                 { id: "gemini-helium", label: "Gemini Helium", provider: "gemini", tier: "free" },
+              { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", provider: "gemini", tier: "free" },
               ]
             : []),
         ],
@@ -448,7 +451,17 @@ export default {
           const openRouterKey = body.byok?.provider === "openrouter" ? body.byok.apiKey : env.OPENROUTER_API_KEY;
 
           let usedProvider = "groq";
-          let usedModel = modelId === "auto" ? "openai/gpt-oss-20b" : modelId;
+          const promptChars = body.messages.reduce((n, m) => n + (m.content?.length || 0), 0);
+          const lastText = body.messages[body.messages.length - 1]?.content || "";
+          const looksComplex =
+            promptChars > 2000 ||
+            /```|function|class |debug|error|algorithm|prove|derive|essay|explain in detail/i.test(lastText);
+          let usedModel =
+            modelId === "auto"
+              ? looksComplex
+                ? "openai/gpt-oss-120b"
+                : "openai/gpt-oss-20b"
+              : modelId;
           let fullText = "";
 
           const tryOpenAIStream = async (endpoint: string, key: string, model: string) => {
@@ -463,6 +476,7 @@ export default {
                 ],
                 max_tokens: 4000,
                 stream: true,
+                ...(model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}),
               }),
             });
             if (!upstream.ok || !upstream.body) {
@@ -508,6 +522,13 @@ export default {
                 throw new Error("Upstream provider unavailable");
               }
             }
+          } else if (usedModel.startsWith("gemini") && env.GEMINI_API_KEY) {
+            usedProvider = "gemini";
+            await tryOpenAIStream(
+              "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+              env.GEMINI_API_KEY,
+              usedModel
+            );
           } else if (openRouterKey) {
             usedProvider = "openrouter";
             usedModel = "openrouter/free";
@@ -516,34 +537,47 @@ export default {
             throw new Error("No provider configured");
           }
 
-          if (!hasByok && reservationId) {
-            if (userId) {
-              await supabaseRpc(env, "settle_user_quota", {
-                p_reservation_id: reservationId,
-                p_provider: usedProvider,
-                p_model_id: usedModel,
-                p_input_tokens: Math.ceil(JSON.stringify(body.messages).length / 4),
-                p_output_tokens: Math.ceil(fullText.length / 4),
-                p_other_tokens: 0,
-                p_is_estimated: true,
-              });
-            } else {
-              await supabaseRpc(env, "settle_guest_message", { p_reservation_id: reservationId });
-            }
-          }
-
           await writeEvent("message.completed", {
             requestId: body.requestId,
             provider: usedProvider,
             modelUsed: usedModel,
           });
+          if (!hasByok && reservationId) {
+            const settle = (async () => {
+              try {
+                if (userId) {
+                  await supabaseRpc(env, "settle_user_quota", {
+                    p_reservation_id: reservationId,
+                    p_provider: usedProvider,
+                    p_model_id: usedModel,
+                    p_input_tokens: Math.ceil(JSON.stringify(body.messages).length / 4),
+                    p_output_tokens: Math.ceil(fullText.length / 4),
+                    p_other_tokens: 0,
+                    p_is_estimated: true,
+                  });
+                } else {
+                  await supabaseRpc(env, "settle_guest_message", { p_reservation_id: reservationId });
+                }
+              } catch {
+                // Settle failure must not block the completed response.
+              }
+            })();
+            ctx ? ctx.waitUntil(settle) : void settle;
+          }
         } catch (err) {
           if (!hasByok && reservationId) {
-            if (userId) {
-              await supabaseRpc(env, "release_user_quota", { p_reservation_id: reservationId, p_status: "released" });
-            } else {
-              await supabaseRpc(env, "release_guest_message", { p_reservation_id: reservationId });
-            }
+            const release = (async () => {
+              try {
+                if (userId) {
+                  await supabaseRpc(env, "release_user_quota", { p_reservation_id: reservationId, p_status: "released" });
+                } else {
+                  await supabaseRpc(env, "release_guest_message", { p_reservation_id: reservationId });
+                }
+              } catch {
+                // Release failure must not block the error response.
+              }
+            })();
+            ctx ? ctx.waitUntil(release) : void release;
           }
           await writeEvent("message.error", {
             code: "PROVIDERS_TEMPORARILY_UNAVAILABLE",
