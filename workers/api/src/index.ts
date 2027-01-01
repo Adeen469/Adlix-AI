@@ -725,6 +725,11 @@ export default {
               body: JSON.stringify({
                 model,
                 messages: [
+                  {
+                    role: "system",
+                    content:
+                      "You are Adlix, a helpful AI assistant. Match your answer length to the question: a simple question gets a short, direct answer (a few lines), and only give a detailed, structured answer when the user asks for detail, an explanation, a comparison, or the topic truly needs it. Do not use headings, tables, or long lists for simple questions. Never pad the answer. Reply in the language the user writes in.",
+                  },
                   ...(body.systemPrompt ? [{ role: "system", content: body.systemPrompt }] : []),
                   ...body.messages,
                 ],
