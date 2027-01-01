@@ -863,6 +863,41 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
   }
 
 
+
+  // Preferences on the server: theme, instructions, memory toggle,
+  // default model, voice, layout -- same on every device.
+  if (request.method === "GET" && path === "/api/v1/auth/preferences") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const rows = await db(
+      env,
+      `adlix_users?id=eq.${user.id}&select=preferences&limit=1`
+    ).catch(() => []);
+    return json({ ok: true, preferences: rows?.[0]?.preferences ?? {} });
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/preferences") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const prefs = body.preferences && typeof body.preferences === "object"
+      ? body.preferences
+      : {};
+    const clean: Record<string, unknown> = {};
+    if (["dark", "light", "system"].includes(prefs.theme)) clean.theme = prefs.theme;
+    if (typeof prefs.defaultModel === "string") clean.defaultModel = prefs.defaultModel.slice(0, 100);
+    if (typeof prefs.customInstructions === "string")
+      clean.customInstructions = prefs.customInstructions.slice(0, 4000);
+    if (typeof prefs.memoryEnabled === "boolean") clean.memoryEnabled = prefs.memoryEnabled;
+    if (typeof prefs.voice === "string") clean.voice = prefs.voice.slice(0, 40);
+    if (typeof prefs.sidebarOpen === "boolean") clean.sidebarOpen = prefs.sidebarOpen;
+    if (typeof prefs.sidebarWidth === "number") clean.sidebarWidth = prefs.sidebarWidth;
+    if (typeof prefs.canvasWidth === "number") clean.canvasWidth = prefs.canvasWidth;
+    await db(env, `adlix_users?id=eq.${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ preferences: clean }),
+    });
+    return json({ ok: true });
+  }
+
   // BYOK keys on the server (encrypted), per account.
   if (request.method === "GET" && path === "/api/v1/auth/byok") {
     const user = await sessionUser(env, request);

@@ -379,6 +379,61 @@ export default function AdlixWorkspacePage() {
     platformAdapter.writeLocalJson(STORAGE_KEYS.canvasWidth, canvasWidth);
   }, [canvasWidth, hydrated]);
 
+  // Preferences live on the server: same settings on every device.
+  const prefsLoadedRef = useRef(false);
+  useEffect(() => {
+    if (!userId) {
+      prefsLoadedRef.current = false;
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+      try {
+        const res = await fetch(`${apiBase}/api/v1/auth/preferences`, {
+          credentials: "include",
+        });
+        const data = res.ok ? await res.json().catch(() => null) : null;
+        const p = data?.preferences;
+        if (!cancelled && p && Object.keys(p).length > 0) {
+          setPreferences((prev) => ({
+            theme: p.theme ?? prev.theme,
+            defaultModel: p.defaultModel ?? prev.defaultModel,
+            customInstructions: p.customInstructions ?? prev.customInstructions,
+            memoryEnabled: p.memoryEnabled ?? prev.memoryEnabled,
+          }));
+          if (p.defaultModel) setSelectedModelId(p.defaultModel);
+          if (typeof p.sidebarOpen === "boolean") setSidebarOpen(p.sidebarOpen);
+          if (typeof p.sidebarWidth === "number") setSidebarWidth(p.sidebarWidth);
+          if (typeof p.canvasWidth === "number") setCanvasWidth(p.canvasWidth);
+          if (p.voice) {
+            try { window.localStorage.setItem("adlix-voice", p.voice); } catch {}
+          }
+        }
+      } catch {}
+      if (!cancelled) prefsLoadedRef.current = true;
+    })();
+    return () => { cancelled = true; };
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId || !prefsLoadedRef.current) return;
+    const t = setTimeout(() => {
+      const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+      let voice = "troy";
+      try { voice = window.localStorage.getItem("adlix-voice") || "troy"; } catch {}
+      void fetch(`${apiBase}/api/v1/auth/preferences`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          preferences: { ...preferences, voice, sidebarOpen, sidebarWidth, canvasWidth },
+        }),
+      }).catch(() => {});
+    }, 800);
+    return () => clearTimeout(t);
+  }, [userId, preferences, sidebarOpen, sidebarWidth, canvasWidth]);
+
   // Apply theme to <html>
   useEffect(() => {
     if (typeof document === "undefined") return;
