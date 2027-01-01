@@ -259,17 +259,6 @@ export function mergeCloudAndGuestWorkspace(params: {
   conversationsToUpload: Conversation[];
   memoriesToUpload: MemoryItem[];
 } {
-  if (!params.isGuestMigration) {
-    return {
-      mergedFolders: params.cloudFolders,
-      mergedConversations: params.cloudConversations,
-      mergedMemories: params.cloudMemories,
-      foldersToUpload: [],
-      conversationsToUpload: [],
-      memoriesToUpload: [],
-    };
-  }
-
   const normalizedGuest = normalizeWorkspaceForSync(
     {
       folders: params.guestFolders,
@@ -283,13 +272,17 @@ export function mergeCloudAndGuestWorkspace(params: {
   const foldersToUpload = normalizedGuest.folders.filter((f) => !cloudFolderIds.has(f.id));
   const mergedFolders = [...params.cloudFolders, ...foldersToUpload];
 
-  const cloudConvIds = new Set(params.cloudConversations.map((c) => c.id));
-  const conversationsToUpload = normalizedGuest.conversations.filter(
-    (c) => !cloudConvIds.has(c.id) && c.messages.length > 0
-  );
-  const mergedConversations = [...conversationsToUpload, ...params.cloudConversations].sort((a, b) =>
-    b.lastMessageAt.localeCompare(a.lastMessageAt)
-  );
+  const cloudById = new Map(params.cloudConversations.map((c) => [c.id, c]));
+  const conversationsToUpload = normalizedGuest.conversations.filter((c) => {
+    if (c.messages.length === 0) return false;
+    const cloud = cloudById.get(c.id);
+    return !cloud || c.messages.length > cloud.messages.length;
+  });
+  const uploadIds = new Set(conversationsToUpload.map((c) => c.id));
+  const mergedConversations = [
+    ...conversationsToUpload,
+    ...params.cloudConversations.filter((c) => !uploadIds.has(c.id)),
+  ].sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
 
   const cloudMemContents = new Set(params.cloudMemories.map((m) => m.content.trim().toLowerCase()));
   const cloudMemIds = new Set(params.cloudMemories.map((m) => m.id));
@@ -626,17 +619,29 @@ export async function syncWorkspaceViaApi(items: {
   memories?: MemoryItem[];
 }): Promise<void> {
   const conversations = items.conversations ?? [];
-  await fetch(`${apiBase()}/api/v1/workspace/sync`, {
+  const messages = conversations.flatMap((c) =>
+    c.messages.map((m) => ({
+      ...m,
+      attachments: (m.attachments ?? []).map((a: any) => {
+        const { dataUrl, ...rest } = a ?? {};
+        return rest;
+      }),
+    }))
+  );
+  const res = await fetch(`${apiBase()}/api/v1/workspace/sync`, {
     method: "POST", credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       folders: items.folders ?? [],
-      conversations,
-      messages: conversations.flatMap((c) => c.messages),
+      conversations: conversations.map(({ messages: _m, ...rest }) => rest),
+      messages,
       canvas: conversations.map((c) => c.canvas).filter(Boolean),
       memories: items.memories ?? [],
     }),
-  }).catch(() => {});
+  }).catch(() => null);
+  if (!res || !res.ok) {
+    console.warn("[adlix] workspace sync failed", res?.status);
+  }
 }
 
 export async function deleteWorkspaceViaApi(ids: {

@@ -519,12 +519,10 @@ export default function AdlixWorkspacePage() {
         setUserAvatarUrl(derived.avatarUrl);
         setAuthInitialError("");
         setAuthOpen(false);
-      } else {
-        setUserEmail(null);
-        setUserId(null);
-        setUserDisplayName(null);
-        setUserAvatarUrl(null);
       }
+      // No else: Supabase Auth is off, so a null Supabase session must
+      // never clear the own-auth (Adlix session cookie) identity. That
+      // race was cancelling cloud sync and logging the UI out.
     };
 
     supabase.auth
@@ -823,9 +821,13 @@ export default function AdlixWorkspacePage() {
   );
 
   const syncConversationToSupabase = useCallback(
-    async (conv: Conversation, _newMessages: ChatMessage[]) => {
+    async (conv: Conversation, newMessages: ChatMessage[]) => {
       if (!userId || temporaryChat) return;
-      await syncWorkspaceViaApi({ conversations: [conv] });
+      const byId = new Map(conv.messages.map((m) => [m.id, m]));
+      for (const m of newMessages) byId.set(m.id, m);
+      await syncWorkspaceViaApi({
+        conversations: [{ ...conv, messages: Array.from(byId.values()) }],
+      });
     },
     [userId, temporaryChat]
   );
