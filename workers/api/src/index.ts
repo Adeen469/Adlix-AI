@@ -716,6 +716,7 @@ export default {
                 : "openai/gpt-oss-20b"
               : modelId;
           let fullText = "";
+          let byokFellBack = false;
 
           const tryOpenAIStream = async (endpoint: string, key: string, model: string, maxTokens: number = maxOutputTokens) => {
             const upstream = await fetch(endpoint, {
@@ -877,11 +878,43 @@ export default {
                 );
               }
               if (status === "429") {
-                throw new Error(
-                  byok.provider === "groq"
-                    ? "Your Groq key's daily limit is finished on both GPT-OSS models. It resets within a day, or add another provider key in Settings > API Keys."
-                    : `Your ${byok.provider} key hit its rate limit (HTTP 429).${detail ? ` ${detail}` : " Try again in a bit."}`
-                );
+                // Key exhausted: answer on Adlix's own provider instead
+                // of showing an error. Label shows the real provider.
+                const fallbacks: Array<[string, string, string]> = [];
+                if (env.GROQ_API_KEY)
+                  fallbacks.push([
+                    "groq",
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    "openai/gpt-oss-20b",
+                  ]);
+                if (env.OPENROUTER_API_KEY)
+                  fallbacks.push([
+                    "openrouter",
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    "openrouter/free",
+                  ]);
+                for (const [prov, endpoint2, model2] of fallbacks) {
+                  try {
+                    await tryOpenAIStream(
+                      endpoint2,
+                      prov === "groq" ? env.GROQ_API_KEY! : env.OPENROUTER_API_KEY!,
+                      model2,
+                      2048
+                    );
+                    usedProvider = prov;
+                    usedModel = model2;
+                    byokFellBack = true;
+                    err = null;
+                    break;
+                  } catch {}
+                }
+                if (err) {
+                  throw new Error(
+                    byok.provider === "groq"
+                      ? "Your Groq key's daily limit is finished on both GPT-OSS models. It resets within a day, or add another provider key in Settings > API Keys."
+                      : `Your ${byok.provider} key hit its rate limit (HTTP 429).${detail ? ` ${detail}` : " Try again in a bit."}`
+                  );
+                }
               }
               throw new Error(
                 status
@@ -919,7 +952,7 @@ export default {
 
           await writeEvent("message.completed", {
             requestId: body.requestId,
-            provider: hasByok ? `byok:${usedProvider}` : usedProvider,
+            provider: hasByok && !byokFellBack ? `byok:${usedProvider}` : usedProvider,
             modelUsed: usedModel,
           });
           if (!hasByok && reservationId) {
