@@ -717,7 +717,7 @@ export default {
               : modelId;
           let fullText = "";
 
-          const tryOpenAIStream = async (endpoint: string, key: string, model: string) => {
+          const tryOpenAIStream = async (endpoint: string, key: string, model: string, maxTokens: number = maxOutputTokens) => {
             const upstream = await fetch(endpoint, {
               method: "POST",
               headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
@@ -727,13 +727,18 @@ export default {
                   ...(body.systemPrompt ? [{ role: "system", content: body.systemPrompt }] : []),
                   ...body.messages,
                 ],
-                max_tokens: maxOutputTokens,
+                max_tokens: maxTokens,
                 stream: true,
                 ...(model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}),
               }),
             });
             if (!upstream.ok || !upstream.body) {
-              throw new Error(`HTTP_${upstream.status}`);
+              let detail = "";
+              try {
+                const errJson = (await upstream.json()) as any;
+                detail = String(errJson?.error?.message || errJson?.message || "").slice(0, 220);
+              } catch {}
+              throw new Error(`HTTP_${upstream.status}${detail ? `:${detail}` : ""}`);
             }
             const reader = upstream.body.getReader();
             const dec = new TextDecoder();
@@ -817,10 +822,38 @@ export default {
               throw new Error(`Unknown BYOK provider: ${byok.provider}`);
             }
             try {
-              await tryOpenAIStream(endpoint, byok.apiKey, usedModel);
+              // Smaller output budget: free-tier keys count max_tokens
+              // toward per-minute limits, 4000 can 429 a brand-new key.
+              await tryOpenAIStream(endpoint, byok.apiKey, usedModel, 2048);
             } catch (e) {
-              const m = e instanceof Error ? e.message : "";
-              const status = m.startsWith("HTTP_") ? m.slice(5) : "";
+              let err: unknown = e;
+              const m0 = e instanceof Error ? e.message : "";
+              if (m0.startsWith("HTTP_429") && !fullText) {
+                // Retry smaller, then on the lighter Groq model.
+                try {
+                  await tryOpenAIStream(endpoint, byok.apiKey, usedModel, 1024);
+                  err = null;
+                } catch (e2) {
+                  err = e2;
+                  if (
+                    byok.provider === "groq" &&
+                    usedModel.includes("gpt-oss-120b") &&
+                    !fullText
+                  ) {
+                    try {
+                      usedModel = "openai/gpt-oss-20b";
+                      await tryOpenAIStream(endpoint, byok.apiKey, usedModel, 1024);
+                      err = null;
+                    } catch (e3) {
+                      err = e3;
+                    }
+                  }
+                }
+              }
+              if (err) {
+              const m = err instanceof Error ? err.message : "";
+              const status = m.startsWith("HTTP_") ? m.slice(5, 8) : "";
+              const detail = m.includes(":") ? m.slice(m.indexOf(":") + 1) : "";
               if (status === "401" || status === "403") {
                 throw new Error(
                   `Your ${byok.provider} API key was rejected (HTTP ${status}). Check the key in Settings > API Keys.`
@@ -833,14 +866,15 @@ export default {
               }
               if (status === "429") {
                 throw new Error(
-                  `Your ${byok.provider} key hit its rate limit (HTTP 429). Try again in a bit.`
+                  `Your ${byok.provider} key hit its rate limit (HTTP 429).${detail ? ` ${detail}` : " Try again in a bit."}`
                 );
               }
               throw new Error(
                 status
-                  ? `Your ${byok.provider} provider returned HTTP ${status}.`
+                  ? `Your ${byok.provider} provider returned HTTP ${status}.${detail ? ` ${detail}` : ""}`
                   : `Could not reach your ${byok.provider} provider.`
               );
+              }
             }
           } else if (groqKey && (modelId === "auto" || usedModel.includes("gpt-oss") || usedModel.includes("qwen"))) {
             try {
