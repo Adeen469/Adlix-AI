@@ -268,6 +268,43 @@ export default {
       const session = await sessionUser(env, request).catch(() => null);
       const userId = session?.id || (await verifySupabaseJwt(env, request.headers.get("Authorization")));
 
+    // POST /api/v1/tts (human-like voice for the call mode, Groq Orpheus)
+    if (request.method === "POST" && url.pathname === "/api/v1/tts") {
+      if (!env.GROQ_API_KEY) {
+        return new Response(JSON.stringify({ code: "TTS_UNAVAILABLE" }), {
+          status: 503, headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+      const body = (await request.json().catch(() => ({}))) as { text?: string };
+      const text = String(body.text || "").slice(0, 1500).trim();
+      if (!text) {
+        return new Response(JSON.stringify({ code: "EMPTY_TEXT" }), {
+          status: 400, headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+      const upstream = await fetch("https://api.groq.com/openai/v1/audio/speech", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${env.GROQ_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: "canopylabs/orpheus-v1-english",
+          voice: "troy",
+          input: text,
+          response_format: "wav",
+        }),
+      });
+      if (!upstream.ok || !upstream.body) {
+        return new Response(JSON.stringify({ code: "TTS_FAILED", status: upstream.status }), {
+          status: 502, headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+      return new Response(upstream.body, {
+        headers: { ...cors, "Content-Type": "audio/wav", "Cache-Control": "no-store" },
+      });
+    }
+
     // GET /api/v1/usage
     if (request.method === "GET" && url.pathname === "/api/v1/usage") {
       if (userId) {

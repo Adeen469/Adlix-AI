@@ -6,6 +6,7 @@ import {
   Lock,
   MessageSquareDashed,
   PanelLeft,
+  Phone,
   PanelRight,
   Share,
   SquarePen,
@@ -30,6 +31,7 @@ interface TopBarProps {
   isSignedIn: boolean;
   temporaryChat: boolean;
   onToggleTemporaryChat: () => void;
+  onStartVoiceCall?: () => void;
   canShare: boolean;
   onOpenShare: () => void;
   canvasOpen: boolean;
@@ -49,6 +51,7 @@ export function TopBar({
   isSignedIn,
   temporaryChat,
   onToggleTemporaryChat,
+  onStartVoiceCall,
   canShare,
   onOpenShare,
   canvasOpen,
@@ -223,6 +226,19 @@ export function TopBar({
 
       {/* Right: Icon-only Temporary Chat, Share (when active), Canvas */}
       <div className="flex shrink-0 items-center gap-1">
+        {onStartVoiceCall && (
+          <ActionTooltip label="Voice call">
+            <button
+              type="button"
+              onClick={onStartVoiceCall}
+              aria-label="Start voice call"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors shrink-0"
+            >
+              <Phone className="h-4 w-4" />
+            </button>
+          </ActionTooltip>
+        )}
+
         <ActionTooltip label="Temporary chat" shortcut="Alt+T">
           <button
             type="button"

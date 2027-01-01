@@ -16,6 +16,7 @@ import { Sidebar } from "@/components/adlix/Sidebar";
 import { TopBar } from "@/components/adlix/TopBar";
 import { ChatViewport } from "@/components/adlix/ChatViewport";
 import { PromptComposer } from "@/components/adlix/PromptComposer";
+import { VoiceCall } from "@/components/adlix/VoiceCall";
 import { CanvasPanel } from "@/components/adlix/CanvasPanel";
 import { SearchModal } from "@/components/adlix/SearchModal";
 import { AuthModal } from "@/components/adlix/AuthModal";
@@ -186,6 +187,7 @@ export default function AdlixWorkspacePage() {
   const [shareOpen, setShareOpen] = useState(false);
   const [shareTargetId, setShareTargetId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<string>("general");
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -345,6 +347,52 @@ export default function AdlixWorkspacePage() {
 
 
 
+  // Chat URL: every chat has its own link, /?c=<chat-id> (GPT-style).
+  // On load, open the chat from the URL once conversations are in.
+  const chatUrlOpenedRef = useRef(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || chatUrlOpenedRef.current) return;
+    const id = new URLSearchParams(window.location.search).get("c");
+    if (!id) {
+      chatUrlOpenedRef.current = true;
+      return;
+    }
+    if (conversations.some((c) => c.id === id)) {
+      chatUrlOpenedRef.current = true;
+      setTemporaryChat(false);
+      setActiveConversationId(id);
+    }
+  }, [conversations]);
+
+  // Keep the URL on the active chat; back/forward switches chats.
+  useEffect(() => {
+    if (typeof window === "undefined" || !chatUrlOpenedRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const current = params.get("c");
+    if (activeConversationId && current !== activeConversationId) {
+      params.set("c", activeConversationId);
+      window.history.pushState({}, "", `${window.location.pathname}?${params.toString()}`);
+    } else if (!activeConversationId && current) {
+      params.delete("c");
+      const qs = params.toString();
+      window.history.pushState({}, "", qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+    }
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPop = () => {
+      const id = new URLSearchParams(window.location.search).get("c");
+      chatUrlOpenedRef.current = true;
+      setTemporaryChat(false);
+      setActiveConversationId(
+        id && conversationsRef.current.some((c) => c.id === id) ? id : null
+      );
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
   // Settings URL sync: /?settings=<tab>
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -361,7 +409,10 @@ export default function AdlixWorkspacePage() {
     if (settingsOpen) {
       window.history.replaceState({}, "", `${window.location.pathname}?settings=${settingsTab}`);
     } else if (new URLSearchParams(window.location.search).has("settings")) {
-      window.history.replaceState({}, "", window.location.pathname);
+      const params = new URLSearchParams(window.location.search);
+      params.delete("settings");
+      const qs = params.toString();
+      window.history.replaceState({}, "", qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
     }
   }, [settingsOpen, settingsTab]);
 
@@ -1547,6 +1598,7 @@ export default function AdlixWorkspacePage() {
               setTempMessages([]);
               setTempActiveBranch({});
             }}
+            onStartVoiceCall={() => setVoiceCallOpen(true)}
             canShare={Boolean(activeConversation && activeConversation.messages.length > 0 && !temporaryChat)}
             onOpenShare={() => {
               setShareTargetId(activeConversationId);
@@ -1763,6 +1815,29 @@ export default function AdlixWorkspacePage() {
           )
         }
         onNotify={notify}
+      />
+
+      <VoiceCall
+        open={voiceCallOpen}
+        onClose={() => setVoiceCallOpen(false)}
+        isStreaming={isStreaming}
+        lastAssistantText={
+          [...activeBranchView.path].reverse().find((m) => m.role === "assistant")?.content || ""
+        }
+        onSend={(text) => {
+          if (isGuestBlockedByQuota()) {
+            setVoiceCallOpen(false);
+            setAuthOpen(true);
+            return;
+          }
+          const lastVisible = activeBranchView.path[activeBranchView.path.length - 1];
+          sendPromptTurn({
+            text,
+            parentId: lastVisible?.id ?? null,
+            existingConvId: activeConversationId,
+            turnAttachments: [],
+          });
+        }}
       />
 
       <SettingsModal

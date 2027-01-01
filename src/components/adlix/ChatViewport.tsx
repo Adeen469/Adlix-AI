@@ -259,8 +259,8 @@ export function ChatViewport({
         <DotPattern />
         <div className="relative z-10 flex w-full max-w-2xl flex-col items-center text-center">
           <BlurFade delay={0} yOffset={6}>
-            <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--foreground)] shadow-xs">
-              <AdlixMark className="h-5 w-5" />
+            <div className="mb-4 h-11 w-11 overflow-hidden rounded-full border border-[var(--border)] shadow-xs">
+              <AdlixMark className="h-full w-full" />
             </div>
           </BlurFade>
           <BlurFade delay={0.04} yOffset={6}>
