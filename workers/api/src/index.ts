@@ -42,6 +42,12 @@ export const REQUIRED_HEALTH_ENV_VARS = [
   "SUPABASE_URL",
   "SUPABASE_ANON_KEY",
   "SUPABASE_SERVICE_ROLE_KEY",
+  "AUTH_PEPPER",
+  "GMAIL_USER",
+  "GMAIL_APP_PASSWORD",
+  "GOOGLE_CLIENT_ID",
+  "GOOGLE_CLIENT_SECRET",
+  "APP_URL",
 ] as const;
 
 export function resolveGuestIpHashSecret(env?: Partial<Env> | null): string {
