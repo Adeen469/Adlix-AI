@@ -15,5 +15,5 @@
 
 ## Links
 
-- [Adlix AI app](https://adlix.adeengamers946.workers.dev/)
-- [Sitemap](https://adlix.adeengamers946.workers.dev/sitemap.xml)
+- [Adlix AI app](https://ai.adlix.workers.dev/)
+- [Sitemap](https://ai.adlix.workers.dev/sitemap.xml)
