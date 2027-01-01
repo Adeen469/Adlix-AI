@@ -22,8 +22,8 @@ export interface Env {
   ADLIX_CACHE_KV?: KVNamespaceLike;
   RATE_LIMITER?: RateLimiterLike;
   AUTH_PEPPER?: string;
-  RESEND_API_KEY?: string;
-  MAIL_FROM?: string;
+  GMAIL_USER?: string;
+  GMAIL_APP_PASSWORD?: string;
   APP_URL?: string;
 }
 

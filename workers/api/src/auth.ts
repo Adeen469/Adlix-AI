@@ -7,8 +7,8 @@ export interface AuthEnv {
   SUPABASE_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   AUTH_PEPPER?: string; // Worker secret, never in code/Git
-  RESEND_API_KEY?: string; // Worker secret for activation/OTP mail
-  MAIL_FROM?: string; // e.g. "Adlix <noreply@your-domain>"
+  GMAIL_USER?: string; // Gmail address that sends activation/OTP mail
+  GMAIL_APP_PASSWORD?: string; // Worker secret, Google App Password
   APP_URL?: string; // https://adlix.adeengamers946.workers.dev
 }
 
@@ -102,15 +102,57 @@ async function findUser(env: AuthEnv, email: string) {
   return rows?.[0] || null;
 }
 
-// ---------- mail ----------
+// ---------- mail (Gmail SMTP over Worker TCP sockets) ----------
 async function sendMail(env: AuthEnv, to: string, subject: string, html: string): Promise<boolean> {
-  if (!env.RESEND_API_KEY || !env.MAIL_FROM) return false;
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from: env.MAIL_FROM, to, subject, html }),
-  });
-  return res.ok;
+  if (!env.GMAIL_USER || !env.GMAIL_APP_PASSWORD) return false;
+  try {
+    // @ts-ignore - cloudflare:sockets is a Workers runtime module
+    const { connect } = await import("cloudflare:sockets");
+    const socket = connect({ hostname: "smtp.gmail.com", port: 465 }, { secureTransport: "on" });
+    const writer = socket.writable.getWriter();
+    const reader = socket.readable.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    async function readReply(): Promise<string> {
+      while (!/\n\d{3} /.test(buffer) && !/^\d{3} /.test(buffer)) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+      }
+      const reply = buffer;
+      buffer = "";
+      return reply;
+    }
+    async function cmd(line: string): Promise<string> {
+      await writer.write(enc.encode(line + "\r\n"));
+      return readReply();
+    }
+    await readReply();
+    await cmd("EHLO adlix");
+    await cmd("AUTH LOGIN");
+    await cmd(btoa(env.GMAIL_USER));
+    const authReply = await cmd(btoa(env.GMAIL_APP_PASSWORD.replace(/\s/g, "")));
+    if (!authReply.startsWith("235")) throw new Error("gmail auth failed");
+    await cmd(`MAIL FROM:<${env.GMAIL_USER}>`);
+    await cmd(`RCPT TO:<${to}>`);
+    await cmd("DATA");
+    const message = [
+      `From: Adlix <${env.GMAIL_USER}>`,
+      `To: ${to}`,
+      `Subject: ${subject}`,
+      "MIME-Version: 1.0",
+      'Content-Type: text/html; charset="UTF-8"',
+      "",
+      html,
+      ".",
+    ].join("\r\n");
+    const dataReply = await cmd(message);
+    await cmd("QUIT");
+    await socket.close();
+    return dataReply.startsWith("250");
+  } catch {
+    return false;
+  }
 }
 
 // ---------- cookies ----------
