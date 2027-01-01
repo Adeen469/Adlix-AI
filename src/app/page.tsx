@@ -1976,6 +1976,13 @@ export default function AdlixWorkspacePage() {
         onSignOut={async () => {
           const sb = getSupabaseBrowserClient();
           if (sb) await sb.auth.signOut();
+          try {
+            const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+            await fetch(`${apiBase}/api/v1/auth/logout`, {
+              method: "POST",
+              credentials: "include",
+            });
+          } catch {}
           authUserRef.current = null;
           isCloudSyncingRef.current = false;
           pendingConvOpsRef.current = createPendingConversationOps();
