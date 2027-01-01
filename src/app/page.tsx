@@ -978,8 +978,15 @@ export default function AdlixWorkspacePage() {
           modelId: opts.overrideModelId ?? selectedModelId,
           messages: historyForRequest.map((m) => ({
             role: m.role,
-            content: m.content,
-            attachments: m.attachments,
+            content:
+              m.content +
+              (m.attachments ?? [])
+                .filter((a) => a.extractedText)
+                .map(
+                  (a) =>
+                    `\n\n[Attached file: ${a.name}]\n${a.extractedText}`
+                )
+                .join(""),
           })),
           systemPrompt: sysParts.join("\n\n") || undefined,
           webSearch: opts.forceWebSearch ?? webSearchEnabled,

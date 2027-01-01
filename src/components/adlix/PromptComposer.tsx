@@ -189,6 +189,39 @@ export function PromptComposer({
           sizeBytes: file.size,
           dataUrl,
         });
+      } else if (mime === "application/pdf") {
+        try {
+          const pdfjs = await import("pdfjs-dist");
+          pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+            "pdfjs-dist/build/pdf.worker.min.mjs",
+            import.meta.url
+          ).toString();
+          const data = new Uint8Array(await file.arrayBuffer());
+          const doc = await pdfjs.getDocument({ data }).promise;
+          let text = "";
+          for (let p = 1; p <= doc.numPages && text.length < 32000; p++) {
+            const page = await doc.getPage(p);
+            const content = await page.getTextContent();
+            text +=
+              content.items
+                .map((item) => ("str" in item ? item.str : ""))
+                .join(" ") + "\n";
+          }
+          if (!text.trim()) {
+            onNotifyError(`${file.name}: no readable text (scanned PDF?).`);
+            continue;
+          }
+          added.push({
+            id: createClientId(),
+            name: file.name || "document.pdf",
+            mimeType: mime,
+            sizeBytes: file.size,
+            extractedText: text.slice(0, 32000),
+          });
+        } catch {
+          onNotifyError(`Could not read ${file.name}.`);
+          continue;
+        }
       } else {
         const rawText = await file.text();
         added.push({
