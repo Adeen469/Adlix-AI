@@ -273,7 +273,7 @@ export async function sessionUser(env: AuthEnv, request: Request) {
   if (!session || new Date(session.expires_at).getTime() < Date.now()) return null;
   let users: any[];
   try {
-    users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status,avatar_url,avatar_data&limit=1`);
+    users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status,avatar_url,avatar_data,email_otp_2fa,totp_enabled&limit=1`);
   } catch {
     users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status&limit=1`);
   }
@@ -661,6 +661,67 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
     return json({ ok: true, avatar: user.avatar_url || null });
   }
 
+  // 2FA status + settings (email OTP / authenticator app)
+  if (request.method === "GET" && path === "/api/v1/auth/2fa") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    return json({ ok: true, emailOtp: Boolean(user.email_otp_2fa), totp: Boolean(user.totp_enabled) });
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/2fa/email") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const enable = Boolean(body.enable);
+    await db(env, `adlix_users?id=eq.${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ email_otp_2fa: enable }),
+    });
+    return json({ ok: true, emailOtp: enable });
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/2fa/totp/setup") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const secret = base32Encode(crypto.getRandomValues(new Uint8Array(20)));
+    await db(env, `adlix_users?id=eq.${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ totp_secret_enc: await encryptTotpSecret(env, secret), totp_enabled: false }),
+    });
+    const label = encodeURIComponent(`Adlix:${user.email}`);
+    return json({
+      ok: true,
+      secret,
+      otpauth: `otpauth://totp/${label}?secret=${secret}&issuer=Adlix&digits=6&period=30`,
+    });
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/2fa/totp/confirm") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const rows = await db(env, `adlix_users?id=eq.${user.id}&select=totp_secret_enc&limit=1`);
+    const stored = rows?.[0]?.totp_secret_enc;
+    if (!stored) return json({ error: "Start setup again." }, 400);
+    const ok = await totpCodeOk(await decryptTotpSecret(env, stored), String(body.code || ""));
+    if (!ok) return json({ error: "Code is wrong. Check the app and try again." }, 400);
+    await db(env, `adlix_users?id=eq.${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ totp_enabled: true }),
+    });
+    return json({ ok: true, totp: true });
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/2fa/totp/disable") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const rows = await db(env, `adlix_users?id=eq.${user.id}&select=totp_secret_enc,totp_enabled&limit=1`);
+    const row = rows?.[0];
+    if (row?.totp_enabled && row.totp_secret_enc) {
+      const ok = await totpCodeOk(await decryptTotpSecret(env, row.totp_secret_enc), String(body.code || ""));
+      if (!ok) return json({ error: "Enter the current app code to turn this off." }, 400);
+    }
+    await db(env, `adlix_users?id=eq.${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ totp_enabled: false, totp_secret_enc: null }),
+    });
+    return json({ ok: true, totp: false });
+  }
+
   // Password reset request (generic response, same-browser not required)
   if (request.method === "POST" && path === "/api/v1/auth/forgot") {
     const email = normalizeEmail(body.email || body.username || "");
@@ -731,9 +792,19 @@ function base32Decode(input: string): Uint8Array {
   }
   return new Uint8Array(out);
 }
-async function verifyTotp(env: AuthEnv, user: any, code: string): Promise<boolean> {
-  if (!user.totp_secret_enc) return false;
-  const secret = base32Decode(await decryptTotpSecret(env, user.totp_secret_enc));
+function base32Encode(bytes: Uint8Array): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0, value = 0, out = "";
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) { out += alphabet[(value >>> (bits - 5)) & 31]; bits -= 5; }
+  }
+  if (bits > 0) out += alphabet[(value << (5 - bits)) & 31];
+  return out;
+}
+async function totpCodeOk(secretB32: string, code: string): Promise<boolean> {
+  const secret = base32Decode(secretB32);
   const key = await crypto.subtle.importKey("raw", secret.buffer as ArrayBuffer, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
   const counter = Math.floor(Date.now() / 30_000);
   for (const step of [counter - 1, counter, counter + 1]) {
@@ -745,4 +816,8 @@ async function verifyTotp(env: AuthEnv, user: any, code: string): Promise<boolea
     if (String(binary % 1_000_000).padStart(6, "0") === code.trim()) return true;
   }
   return false;
+}
+async function verifyTotp(env: AuthEnv, user: any, code: string): Promise<boolean> {
+  if (!user.totp_secret_enc) return false;
+  return totpCodeOk(await decryptTotpSecret(env, user.totp_secret_enc), code);
 }

@@ -63,6 +63,7 @@ interface SettingsModalProps {
 
 const TABS = [
   { id: "profile", label: "Profile", icon: UserIcon },
+  { id: "security", label: "Security", icon: Shield },
   { id: "general", label: "General", icon: Monitor },
   { id: "memory", label: "Memory", icon: Brain },
   { id: "providers", label: "Providers (BYOK)", icon: KeyRound },
@@ -116,6 +117,84 @@ export function SettingsModal({
   const [profile, setProfile] = useState<{ email: string; display_name?: string; avatar?: string | null } | null>(null);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarMsg, setAvatarMsg] = useState("");
+  const [twoFa, setTwoFa] = useState<{ emailOtp: boolean; totp: boolean } | null>(null);
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauth: string } | null>(null);
+  const [totpCode, setTotpCode] = useState("");
+  const [securityMsg, setSecurityMsg] = useState("");
+  const [securityBusy, setSecurityBusy] = useState(false);
+
+  const apiBase = () => process.env.NEXT_PUBLIC_API_BASE_URL || "";
+  const loadTwoFa = () => {
+    fetch(`${apiBase()}/api/v1/auth/2fa`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => { if (data?.ok) setTwoFa({ emailOtp: data.emailOtp, totp: data.totp }); })
+      .catch(() => {});
+  };
+  React.useEffect(() => { if (open && tab === "security") loadTwoFa(); }, [open, tab]);
+
+  const toggleEmailOtp = async (enable: boolean) => {
+    setSecurityBusy(true); setSecurityMsg("");
+    try {
+      const res = await fetch(`${apiBase()}/api/v1/auth/2fa/email`, {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enable }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not update.");
+      setTwoFa((prev) => ({ emailOtp: data.emailOtp, totp: prev?.totp || false }));
+      setSecurityMsg(enable ? "Email code 2FA is on." : "Email code 2FA is off.");
+    } catch (e) { setSecurityMsg(e instanceof Error ? e.message : "Could not update."); }
+    setSecurityBusy(false);
+  };
+
+  const startTotpSetup = async () => {
+    setSecurityBusy(true); setSecurityMsg("");
+    try {
+      const res = await fetch(`${apiBase()}/api/v1/auth/2fa/totp/setup`, {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" }, body: "{}",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not start setup.");
+      setTotpSetup({ secret: data.secret, otpauth: data.otpauth });
+    } catch (e) { setSecurityMsg(e instanceof Error ? e.message : "Could not start setup."); }
+    setSecurityBusy(false);
+  };
+
+  const confirmTotp = async () => {
+    setSecurityBusy(true); setSecurityMsg("");
+    try {
+      const res = await fetch(`${apiBase()}/api/v1/auth/2fa/totp/confirm`, {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: totpCode.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Code is wrong.");
+      setTwoFa((prev) => ({ emailOtp: prev?.emailOtp || false, totp: true }));
+      setTotpSetup(null); setTotpCode("");
+      setSecurityMsg("Authenticator app 2FA is on.");
+    } catch (e) { setSecurityMsg(e instanceof Error ? e.message : "Code is wrong."); }
+    setSecurityBusy(false);
+  };
+
+  const disableTotp = async () => {
+    setSecurityBusy(true); setSecurityMsg("");
+    try {
+      const res = await fetch(`${apiBase()}/api/v1/auth/2fa/totp/disable`, {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: totpCode.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not turn off.");
+      setTwoFa((prev) => ({ emailOtp: prev?.emailOtp || false, totp: false }));
+      setTotpCode("");
+      setSecurityMsg("Authenticator app 2FA is off.");
+    } catch (e) { setSecurityMsg(e instanceof Error ? e.message : "Could not turn off."); }
+    setSecurityBusy(false);
+  };
 
   React.useEffect(() => {
     if (!open) return;
@@ -287,6 +366,123 @@ export function SettingsModal({
                 <div className="text-xs text-[var(--muted-foreground)]">
                   Sign in to see your profile.
                 </div>
+              )}
+            </div>
+          )}
+
+          {tab === "security" && (
+            <div className="space-y-5">
+              <div>
+                <h3 className="font-display text-sm font-semibold">Two-factor authentication</h3>
+                <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                  Extra code at sign-in, on top of your password.
+                </p>
+              </div>
+
+              {!userEmail && !profile ? (
+                <p className="text-xs text-[var(--muted-foreground)]">Sign in to manage 2FA.</p>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between rounded-xl border border-[var(--border)] p-3">
+                    <div>
+                      <div className="text-xs font-medium">Email code</div>
+                      <div className="text-[11px] text-[var(--muted-foreground)]">
+                        A 6-digit code is emailed to you at sign-in.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={securityBusy || !twoFa}
+                      onClick={() => toggleEmailOtp(!twoFa?.emailOtp)}
+                      className={cn(
+                        "rounded-xl px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50",
+                        twoFa?.emailOtp
+                          ? "border border-[var(--border)] hover:bg-[var(--surface-hover)]"
+                          : "bg-[#10a37f] text-white hover:bg-[#0e906f]"
+                      )}
+                    >
+                      {twoFa?.emailOtp ? "Turn off" : "Turn on"}
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border)] p-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs font-medium">Authenticator app</div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          Google Authenticator or any TOTP app.
+                        </div>
+                      </div>
+                      {!twoFa?.totp && !totpSetup && (
+                        <button
+                          type="button"
+                          disabled={securityBusy}
+                          onClick={startTotpSetup}
+                          className="rounded-xl bg-[#10a37f] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0e906f] disabled:opacity-50"
+                        >
+                          Set up
+                        </button>
+                      )}
+                    </div>
+
+                    {totpSetup && (
+                      <div className="mt-3 space-y-2">
+                        <p className="text-[11px] text-[var(--muted-foreground)]">
+                          In your authenticator app, add an account with this setup key, then enter the 6-digit code it shows.
+                        </p>
+                        <div className="break-all rounded-xl bg-[var(--surface-elevated)] p-3 font-mono text-xs tracking-wider">
+                          {totpSetup.secret}
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            value={totpCode}
+                            onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                            inputMode="numeric"
+                            placeholder="6-digit code"
+                            className="w-36 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs outline-none focus:border-[#10a37f]"
+                          />
+                          <button
+                            type="button"
+                            disabled={securityBusy || totpCode.length !== 6}
+                            onClick={confirmTotp}
+                            className="rounded-xl bg-[#10a37f] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0e906f] disabled:opacity-50"
+                          >
+                            Confirm
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {twoFa?.totp && (
+                      <div className="mt-3 space-y-2">
+                        <p className="text-[11px] text-[var(--muted-foreground)]">
+                          On. Enter the current app code to turn it off.
+                        </p>
+                        <div className="flex gap-2">
+                          <input
+                            value={totpCode}
+                            onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                            inputMode="numeric"
+                            placeholder="6-digit code"
+                            className="w-36 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs outline-none focus:border-[#10a37f]"
+                          />
+                          <button
+                            type="button"
+                            disabled={securityBusy || totpCode.length !== 6}
+                            onClick={disableTotp}
+                            className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                          >
+                            Turn off
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {securityMsg && (
+                    <p className="text-xs text-[var(--muted-foreground)]">{securityMsg}</p>
+                  )}
+                </>
               )}
             </div>
           )}
