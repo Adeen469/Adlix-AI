@@ -855,10 +855,12 @@ export function Sidebar({
         <div className="border-t border-[var(--border)] p-2.5 space-y-2">
           <SectionErrorBoundary sectionName="Allowance" compact>
             {(() => {
-              const safeUsage = normalizeUsageSummary(
-                usage,
-                userEmail || userDisplayName ? "free" : "guest"
-              );
+              const signedIn = Boolean(userEmail || userDisplayName);
+              const safeUsage = signedIn
+                ? normalizeUsageSummary(usage, "free")
+                : usage && (usage as { plan?: string }).plan === "guest"
+                  ? normalizeUsageSummary(usage, "guest")
+                  : normalizeUsageSummary(null, "guest");
               const q = formatQuotaDisplay(safeUsage);
               const barPercent = Math.max(0, Math.min(100, q.usedPercent));
               const isGuestPlan = safeUsage.plan === "guest";
