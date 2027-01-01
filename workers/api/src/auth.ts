@@ -271,7 +271,12 @@ export async function sessionUser(env: AuthEnv, request: Request) {
   );
   const session = rows?.[0];
   if (!session || new Date(session.expires_at).getTime() < Date.now()) return null;
-  const users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status,avatar_url,avatar_data&limit=1`);
+  let users: any[];
+  try {
+    users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status,avatar_url,avatar_data&limit=1`);
+  } catch {
+    users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status&limit=1`);
+  }
   const user = users?.[0];
   return user && user.status === "active" ? user : null;
 }
@@ -378,28 +383,46 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
     }
     let user = await findUser(env, email);
     if (!user) {
-      const [created] = await db(env, "adlix_users", {
-        method: "POST",
-        body: JSON.stringify({
-          email,
-          password_hash: await hashPassword(randomToken(32), env.AUTH_PEPPER || ""),
-          display_name: profile.name || email.split("@")[0],
-          avatar_url: profile.picture || null,
-          status: "active",
-          role: "user",
-        }),
-      });
-      user = created;
+      const baseUser = {
+        email,
+        password_hash: await hashPassword(randomToken(32), env.AUTH_PEPPER || ""),
+        display_name: profile.name || email.split("@")[0],
+        status: "active",
+        role: "user",
+      };
+      try {
+        const [created] = await db(env, "adlix_users", {
+          method: "POST",
+          body: JSON.stringify({ ...baseUser, avatar_url: profile.picture || null }),
+        });
+        user = created;
+      } catch {
+        const [created] = await db(env, "adlix_users", {
+          method: "POST",
+          body: JSON.stringify(baseUser),
+        });
+        user = created;
+      }
     } else {
       const patch: Record<string, unknown> = {};
       if (user.status === "pending") patch.status = "active";
       if (profile.picture && !user.avatar_data) patch.avatar_url = profile.picture;
       if (profile.name && !user.display_name) patch.display_name = profile.name;
       if (Object.keys(patch).length) {
-        await db(env, `adlix_users?id=eq.${user.id}`, {
-          method: "PATCH",
-          body: JSON.stringify(patch),
-        });
+        try {
+          await db(env, `adlix_users?id=eq.${user.id}`, {
+            method: "PATCH",
+            body: JSON.stringify(patch),
+          });
+        } catch {
+          delete patch.avatar_url;
+          if (Object.keys(patch).length) {
+            await db(env, `adlix_users?id=eq.${user.id}`, {
+              method: "PATCH",
+              body: JSON.stringify(patch),
+            });
+          }
+        }
       }
     }
     if (user.status === "disabled") return Response.redirect(`${appUrl}/?auth_error=restricted`, 302);
