@@ -52,6 +52,41 @@ export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalP
     ? `${identifier.trim().toLowerCase()}@gmail.com`
     : "";
 
+
+  async function verifyPasskey(opts: any) {
+    const toBuf = (s: string) => {
+      const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+      const pad = b64.length % 4 ? "=".repeat(4 - (b64.length % 4)) : "";
+      return Uint8Array.from(atob(b64 + pad), (c) => c.charCodeAt(0)).buffer;
+    };
+    const toB64 = (buf: ArrayBuffer) => {
+      let s = "";
+      new Uint8Array(buf).forEach((b) => (s += String.fromCharCode(b)));
+      return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    };
+    setNotice("Confirm with your fingerprint, face or device PIN.");
+    const cred = (await navigator.credentials.get({
+      publicKey: {
+        ...opts,
+        challenge: toBuf(opts.challenge),
+        allowCredentials: (opts.allowCredentials ?? []).map((c: any) => ({
+          type: "public-key", id: toBuf(c.id),
+        })),
+      },
+    })) as PublicKeyCredential | null;
+    if (!cred) throw new Error("Passkey sign-in was cancelled.");
+    const assertion = cred.response as AuthenticatorAssertionResponse;
+    const { status, data } = await authPost("passkey/login/verify", {
+      credentialId: toB64(cred.rawId),
+      authenticatorData: toB64(assertion.authenticatorData),
+      clientDataJSON: toB64(assertion.clientDataJSON),
+      signature: toB64(assertion.signature),
+    });
+    if (status !== 200) throw new Error(data.error || "Passkey sign-in failed.");
+    onSuccess();
+    onClose();
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -72,6 +107,10 @@ export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalP
           ...(needs2fa ? { code } : {}),
         });
         if (data.needs2fa) {
+          if (data.method === "passkey" && data.passkey) {
+            await verifyPasskey(data.passkey);
+            return;
+          }
           setNeeds2fa(true);
           setNotice(data.method === "totp" ? "Enter the code from your authenticator app." : "We emailed you a 6-digit code.");
           return;

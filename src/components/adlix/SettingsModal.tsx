@@ -128,7 +128,8 @@ export function SettingsModal({
   const [profile, setProfile] = useState<{ email: string; display_name?: string; avatar?: string | null } | null>(null);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarMsg, setAvatarMsg] = useState("");
-  const [twoFa, setTwoFa] = useState<{ emailOtp: boolean; totp: boolean } | null>(null);
+  const [twoFa, setTwoFa] = useState<{ emailOtp: boolean; totp: boolean; passkeys: number } | null>(null);
+  const [totpQr, setTotpQr] = useState("");
   const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauth: string } | null>(null);
   const [totpCode, setTotpCode] = useState("");
   const [securityMsg, setSecurityMsg] = useState("");
@@ -148,7 +149,7 @@ export function SettingsModal({
   const loadTwoFa = () => {
     fetch(`${apiBase()}/api/v1/auth/2fa`, { credentials: "include" })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => { if (data?.ok) setTwoFa({ emailOtp: data.emailOtp, totp: data.totp }); })
+      .then((data) => { if (data?.ok) setTwoFa({ emailOtp: data.emailOtp, totp: data.totp, passkeys: data.passkeys ?? 0 }); })
       .catch(() => {});
   };
   React.useEffect(() => { if (open && tab === "security") loadTwoFa(); }, [open, tab]);
@@ -231,7 +232,7 @@ export function SettingsModal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not update.");
-      setTwoFa((prev) => ({ emailOtp: data.emailOtp, totp: prev?.totp || false }));
+      setTwoFa((prev) => ({ emailOtp: data.emailOtp, totp: prev?.totp || false, passkeys: prev?.passkeys ?? 0 }));
       setSecurityMsg(enable ? "Email code 2FA is on." : "Email code 2FA is off.");
     } catch (e) { setSecurityMsg(e instanceof Error ? e.message : "Could not update."); }
     setSecurityBusy(false);
@@ -247,6 +248,10 @@ export function SettingsModal({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not start setup.");
       setTotpSetup({ secret: data.secret, otpauth: data.otpauth });
+      try {
+        const QRCode = (await import("qrcode")).default;
+        setTotpQr(await QRCode.toDataURL(data.otpauth, { width: 220, margin: 1 }));
+      } catch { setTotpQr(""); }
     } catch (e) { setSecurityMsg(e instanceof Error ? e.message : "Could not start setup."); }
     setSecurityBusy(false);
   };
@@ -261,7 +266,7 @@ export function SettingsModal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Code is wrong.");
-      setTwoFa((prev) => ({ emailOtp: prev?.emailOtp || false, totp: true }));
+      setTwoFa((prev) => ({ emailOtp: prev?.emailOtp || false, totp: true, passkeys: prev?.passkeys ?? 0 }));
       setTotpSetup(null); setTotpCode("");
       setSecurityMsg("Authenticator app 2FA is on.");
     } catch (e) { setSecurityMsg(e instanceof Error ? e.message : "Code is wrong."); }
@@ -278,10 +283,73 @@ export function SettingsModal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not turn off.");
-      setTwoFa((prev) => ({ emailOtp: prev?.emailOtp || false, totp: false }));
+      setTwoFa((prev) => ({ emailOtp: prev?.emailOtp || false, totp: false, passkeys: prev?.passkeys ?? 0 }));
       setTotpCode("");
       setSecurityMsg("Authenticator app 2FA is off.");
     } catch (e) { setSecurityMsg(e instanceof Error ? e.message : "Could not turn off."); }
+    setSecurityBusy(false);
+  };
+
+  const b64urlToBuf = (s: string) => {
+    const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b64.length % 4 ? "=".repeat(4 - (b64.length % 4)) : "";
+    return Uint8Array.from(atob(b64 + pad), (c) => c.charCodeAt(0)).buffer;
+  };
+  const bufToB64url = (buf: ArrayBuffer) => {
+    let s = "";
+    new Uint8Array(buf).forEach((b) => (s += String.fromCharCode(b)));
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  };
+  const addPasskey = async () => {
+    setSecurityBusy(true); setSecurityMsg("");
+    try {
+      if (!window.PublicKeyCredential) throw new Error("Passkeys are not supported in this browser.");
+      const res = await fetch(`${apiBase()}/api/v1/auth/passkey/register/options`, {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" }, body: "{}",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not start passkey setup.");
+      const o = data.options;
+      const cred = (await navigator.credentials.create({
+        publicKey: {
+          ...o,
+          challenge: b64urlToBuf(o.challenge),
+          user: { ...o.user, id: b64urlToBuf(o.user.id) },
+          excludeCredentials: (o.excludeCredentials ?? []).map((c: any) => ({
+            type: "public-key", id: b64urlToBuf(c.id),
+          })),
+        },
+      })) as PublicKeyCredential | null;
+      if (!cred) throw new Error("Passkey setup was cancelled.");
+      const att = cred.response as AuthenticatorAttestationResponse;
+      const verify = await fetch(`${apiBase()}/api/v1/auth/passkey/register/verify`, {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          attestationObject: bufToB64url(att.attestationObject),
+          clientDataJSON: bufToB64url(att.clientDataJSON),
+          transports: att.getTransports?.() ?? [],
+        }),
+      });
+      const vdata = await verify.json().catch(() => ({}));
+      if (!verify.ok) throw new Error(vdata.error || "Passkey could not be saved.");
+      setTwoFa((prev) => prev ? { ...prev, passkeys: prev.passkeys + 1 } : prev);
+      setSecurityMsg("Passkey added. Sign-in will now ask for fingerprint, face or PIN.");
+    } catch (e) { setSecurityMsg(e instanceof Error ? e.message : "Passkey setup failed."); }
+    setSecurityBusy(false);
+  };
+  const removePasskeys = async () => {
+    setSecurityBusy(true); setSecurityMsg("");
+    try {
+      const res = await fetch(`${apiBase()}/api/v1/auth/passkey/delete`, {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" }, body: "{}",
+      });
+      if (!res.ok) throw new Error("Could not remove passkeys.");
+      setTwoFa((prev) => prev ? { ...prev, passkeys: 0 } : prev);
+      setSecurityMsg("Passkeys removed.");
+    } catch (e) { setSecurityMsg(e instanceof Error ? e.message : "Could not remove."); }
     setSecurityBusy(false);
   };
 
@@ -580,8 +648,11 @@ export function SettingsModal({
                     {totpSetup && (
                       <div className="mt-3 space-y-2">
                         <p className="text-[11px] text-[var(--muted-foreground)]">
-                          In your authenticator app, add an account with this setup key, then enter the 6-digit code it shows.
+                          Scan this QR code with your authenticator app, then enter the 6-digit code it shows. Or add the setup key manually.
                         </p>
+                        {totpQr && (
+                          <img src={totpQr} alt="Authenticator QR code" className="h-44 w-44 rounded-xl bg-white p-2" />
+                        )}
                         <div className="break-all rounded-xl bg-[var(--surface-elevated)] p-3 font-mono text-xs tracking-wider">
                           {totpSetup.secret}
                         </div>
@@ -629,6 +700,38 @@ export function SettingsModal({
                         </div>
                       </div>
                     )}
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border)] p-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs font-medium">Passkey</div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          Fingerprint, face or device PIN at sign-in.
+                          {twoFa && twoFa.passkeys > 0 ? ` ${twoFa.passkeys} passkey${twoFa.passkeys > 1 ? "s" : ""} saved.` : ""}
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        {twoFa && twoFa.passkeys > 0 && (
+                          <button
+                            type="button"
+                            disabled={securityBusy}
+                            onClick={removePasskeys}
+                            className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                          >
+                            Remove
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={securityBusy}
+                          onClick={addPasskey}
+                          className="rounded-xl bg-[#10a37f] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0e906f] disabled:opacity-50"
+                        >
+                          Add passkey
+                        </button>
+                      </div>
+                    </div>
                   </div>
 
                   {securityMsg && (

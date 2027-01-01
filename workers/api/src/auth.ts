@@ -452,6 +452,36 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       }
     }
     if (user.status === "disabled") return Response.redirect(`${appUrl}/?auth_error=restricted`, 302);
+    // Google login still needs 2FA/MFA when the user turned it on.
+    const googlePasskeys = await db(env, `adlix_passkeys?user_id=eq.${user.id}&select=credential_id`).catch(() => []);
+    const googleHasPasskey = (googlePasskeys?.length ?? 0) > 0;
+    if (user.email_otp_2fa || user.totp_enabled || googleHasPasskey) {
+      const method = user.totp_enabled ? "totp" : user.email_otp_2fa ? "email_otp" : "passkey";
+      if (method === "email_otp") {
+        const code = String(Math.floor(100000 + Math.random() * 900000));
+        await db(env, "adlix_tokens", {
+          method: "POST",
+          body: JSON.stringify({
+            user_id: user.id, kind: "email_otp",
+            token_hash: await sha256Hex(code),
+            expires_at: new Date(Date.now() + OTP_MINUTES * 60_000).toISOString(),
+          }),
+        }).catch(() => null);
+        await sendMail(env, user.email, "Your Adlix login code", mailLayout(appUrl, "Your login code", [
+          para("Use this code to finish signing in to Adlix:"),
+          `<p style="margin:18px 0;text-align:center;"><span style="display:inline-block;background:#0b0f0e;color:#ffffff;font-size:30px;font-weight:700;letter-spacing:8px;padding:14px 24px;border-radius:12px;">${code}</span></p>`,
+          para(`It expires in ${OTP_MINUTES} minutes. Never share this code with anyone.`),
+        ].join(""))).catch(() => false);
+      }
+      const { cookieValue } = await passkeyChallengeCookie(env, user.id);
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${appUrl}/?mfa=${method}`,
+          "Set-Cookie": cookie("adlix_passkey", cookieValue, 300),
+        },
+      });
+    }
     const session = await createSession(env, user.id);
     return new Response(null, {
       status: 302,
@@ -589,8 +619,10 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       body: JSON.stringify({ failed_logins: 0, locked_until: null }),
     });
 
-    // 2FA gate
-    const needs2fa = user.email_otp_2fa || user.totp_enabled;
+    // 2FA gate (email OTP / authenticator / passkey)
+    const userPasskeys = await db(env, `adlix_passkeys?user_id=eq.${user.id}&select=credential_id`).catch(() => []);
+    const hasPasskey = (userPasskeys?.length ?? 0) > 0;
+    const needs2fa = user.email_otp_2fa || user.totp_enabled || hasPasskey;
     if (needs2fa && !body.code) {
       if (user.email_otp_2fa && !user.totp_enabled) {
         const ipHash = await sha256Hex(request.headers.get("CF-Connecting-IP") || "");
@@ -614,7 +646,20 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
           para(`It expires in ${OTP_MINUTES} minutes. Never share this code with anyone.`),
         ].join("")));
       }
-      return json({ ok: false, needs2fa: true, method: user.totp_enabled ? "totp" : "email_otp" }, 401);
+      if (hasPasskey && !user.totp_enabled && !user.email_otp_2fa) {
+        const { challenge, cookieValue } = await passkeyChallengeCookie(env, user.id);
+        return json({
+          ok: false, needs2fa: true, method: "passkey",
+          passkey: {
+            challenge,
+            rpId: new URL(appUrl).hostname,
+            timeout: 120000,
+            userVerification: "preferred",
+            allowCredentials: userPasskeys.map((p: any) => ({ type: "public-key", id: p.credential_id })),
+          },
+        }, 401, { "Set-Cookie": cookie("adlix_passkey", cookieValue, 300) });
+      }
+      return json({ ok: false, needs2fa: true, method: user.totp_enabled ? "totp" : "email_otp", hasPasskey }, 401);
     }
     if (needs2fa && body.code) {
       const passed = user.totp_enabled
@@ -955,7 +1000,8 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
   if (request.method === "GET" && path === "/api/v1/auth/2fa") {
     const user = await sessionUser(env, request);
     if (!user) return json({ error: "Please sign in first." }, 401);
-    return json({ ok: true, emailOtp: Boolean(user.email_otp_2fa), totp: Boolean(user.totp_enabled) });
+    const passkeys = await db(env, `adlix_passkeys?user_id=eq.${user.id}&select=id,created_at`).catch(() => []);
+    return json({ ok: true, emailOtp: Boolean(user.email_otp_2fa), totp: Boolean(user.totp_enabled), passkeys: passkeys?.length ?? 0 });
   }
   if (request.method === "POST" && path === "/api/v1/auth/2fa/email") {
     const user = await sessionUser(env, request);
@@ -1020,6 +1066,147 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       body: JSON.stringify({ totp_enabled: false, totp_secret_enc: null }),
     });
     return json({ ok: true, totp: false });
+  }
+
+
+  // Passkey registration (real WebAuthn, fingerprint / face / PIN)
+  if (request.method === "POST" && path === "/api/v1/auth/passkey/register/options") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const { challenge, cookieValue } = await passkeyChallengeCookie(env, user.id);
+    const existing = await db(env, `adlix_passkeys?user_id=eq.${user.id}&select=credential_id`).catch(() => []);
+    return json({
+      ok: true,
+      options: {
+        challenge,
+        rp: { name: "Adlix", id: new URL(appUrl).hostname },
+        user: { id: b64url(enc.encode(user.id)), name: user.email, displayName: user.display_name || user.email },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+        timeout: 120000,
+        attestation: "none",
+        authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
+        excludeCredentials: (existing ?? []).map((p: any) => ({ type: "public-key", id: p.credential_id })),
+      },
+    }, 200, { "Set-Cookie": cookie("adlix_passkey", cookieValue, 300) });
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/passkey/register/verify") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const pending = await readPasskeyChallenge(env, request);
+    if (!pending || pending.userId !== user.id) return json({ error: "Passkey setup expired. Try again." }, 400);
+    try {
+      const attestation = cborDecode(b64urlDecode(String(body.attestationObject || ""))).value as Map<any, any>;
+      const authData = attestation.get("authData") as Uint8Array;
+      const clientData = b64urlDecode(String(body.clientDataJSON || ""));
+      if (!(await verifyClientData(clientData, "webauthn.create", pending.challenge, appUrl))) {
+        return json({ error: "Passkey could not be verified." }, 400);
+      }
+      const parsed = parseAuthData(authData);
+      if (!parsed.credentialId || !parsed.publicKeyJwk || !(parsed.flags & 0x01)) {
+        return json({ error: "Passkey could not be verified." }, 400);
+      }
+      await db(env, "adlix_passkeys", {
+        method: "POST",
+        body: JSON.stringify({
+          user_id: user.id,
+          credential_id: b64url(parsed.credentialId),
+          public_key: JSON.stringify(parsed.publicKeyJwk),
+          counter: parsed.counter,
+          transports: Array.isArray(body.transports) ? body.transports.join(",") : null,
+        }),
+      });
+      return json({ ok: true }, 200, { "Set-Cookie": cookie("adlix_passkey", "", 0) });
+    } catch {
+      return json({ error: "Passkey could not be verified." }, 400);
+    }
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/passkey/delete") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    await db(env, `adlix_passkeys?user_id=eq.${user.id}`, { method: "DELETE" });
+    return json({ ok: true, passkeys: 0 });
+  }
+  // Passkey login step (after password): verify assertion, create session
+  if (request.method === "POST" && path === "/api/v1/auth/passkey/login/verify") {
+    const pending = await readPasskeyChallenge(env, request);
+    if (!pending) return json({ error: "Passkey sign-in expired. Sign in again." }, 400);
+    try {
+      const credId = String(body.credentialId || "");
+      const rows = await db(env, `adlix_passkeys?credential_id=eq.${encodeURIComponent(credId)}&user_id=eq.${pending.userId}&select=*&limit=1`);
+      const cred = rows?.[0];
+      if (!cred) return json({ error: "Passkey not recognized." }, 401);
+      const authData = b64urlDecode(String(body.authenticatorData || ""));
+      const clientData = b64urlDecode(String(body.clientDataJSON || ""));
+      if (!(await verifyClientData(clientData, "webauthn.get", pending.challenge, appUrl))) {
+        return json({ error: "Passkey could not be verified." }, 401);
+      }
+      const parsed = parseAuthData(authData);
+      if (!(parsed.flags & 0x01)) return json({ error: "Passkey could not be verified." }, 401);
+      const clientHash = new Uint8Array(await crypto.subtle.digest("SHA-256", clientData.buffer as ArrayBuffer));
+      const signed = new Uint8Array(authData.length + clientHash.length);
+      signed.set(authData); signed.set(clientHash, authData.length);
+      const key = await crypto.subtle.importKey(
+        "jwk", JSON.parse(cred.public_key),
+        { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]
+      );
+      const ok = await crypto.subtle.verify(
+        { name: "ECDSA", hash: "SHA-256" }, key,
+        derToRawSignature(b64urlDecode(String(body.signature || ""))).buffer as ArrayBuffer,
+        signed.buffer as ArrayBuffer
+      );
+      if (!ok) return json({ error: "Passkey could not be verified." }, 401);
+      await db(env, `adlix_passkeys?id=eq.${cred.id}`, {
+        method: "PATCH", body: JSON.stringify({ counter: parsed.counter }),
+      }).catch(() => null);
+      const session = await createSession(env, pending.userId);
+      const userRows = await db(env, `adlix_users?id=eq.${pending.userId}&select=email,display_name,role&limit=1`);
+      const u = userRows?.[0] ?? {};
+      const headers = new Headers();
+      headers.append("Set-Cookie", cookie("adlix_session", session, SESSION_DAYS * 86400));
+      headers.append("Set-Cookie", cookie("adlix_passkey", "", 0));
+      headers.set("Content-Type", "application/json");
+      return new Response(JSON.stringify({ ok: true, user: { email: u.email, displayName: u.display_name, role: u.role } }), { status: 200, headers });
+    } catch {
+      return json({ error: "Passkey could not be verified." }, 401);
+    }
+  }
+
+
+  // MFA after Google login: options + code verify (passkey uses its own verify)
+  if (request.method === "GET" && path === "/api/v1/auth/mfa/options") {
+    const pending = await readPasskeyChallenge(env, request);
+    if (!pending) return json({ error: "Sign-in expired. Try again." }, 400);
+    const rows = await db(env, `adlix_users?id=eq.${pending.userId}&select=email_otp_2fa,totp_enabled&limit=1`);
+    const u = rows?.[0] ?? {};
+    const passkeys = await db(env, `adlix_passkeys?user_id=eq.${pending.userId}&select=credential_id`).catch(() => []);
+    const method = u.totp_enabled ? "totp" : u.email_otp_2fa ? "email_otp" : "passkey";
+    return json({
+      ok: true, method,
+      passkey: (passkeys?.length ?? 0) > 0 ? {
+        challenge: pending.challenge,
+        rpId: new URL(appUrl).hostname,
+        timeout: 120000,
+        userVerification: "preferred",
+        allowCredentials: passkeys.map((p: any) => ({ type: "public-key", id: p.credential_id })),
+      } : null,
+    });
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/mfa/verify") {
+    const pending = await readPasskeyChallenge(env, request);
+    if (!pending) return json({ error: "Sign-in expired. Try again." }, 400);
+    const rows = await db(env, `adlix_users?id=eq.${pending.userId}&select=*&limit=1`);
+    const u = rows?.[0];
+    if (!u) return json({ error: "Sign-in expired. Try again." }, 400);
+    const passed = u.totp_enabled
+      ? await verifyTotp(env, u, String(body.code || ""))
+      : await verifyEmailOtp(env, u.id, String(body.code || ""));
+    if (!passed) return json({ error: "Code is wrong or expired." }, 401);
+    const session = await createSession(env, u.id);
+    const headers = new Headers();
+    headers.append("Set-Cookie", cookie("adlix_session", session, SESSION_DAYS * 86400));
+    headers.append("Set-Cookie", cookie("adlix_passkey", "", 0));
+    headers.set("Content-Type", "application/json");
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
   }
 
   // Password reset request (generic response, same-browser not required)
@@ -1120,4 +1307,113 @@ async function totpCodeOk(secretB32: string, code: string): Promise<boolean> {
 async function verifyTotp(env: AuthEnv, user: any, code: string): Promise<boolean> {
   if (!user.totp_secret_enc) return false;
   return totpCodeOk(await decryptTotpSecret(env, user.totp_secret_enc), code);
+}
+
+// ---------- Passkeys (WebAuthn, ES256) ----------
+function derToRawSignature(der: Uint8Array): Uint8Array {
+  // WebAuthn signatures are ASN.1 DER; WebCrypto wants raw r||s (32+32).
+  let pos = 2;
+  if (der[1] & 0x80) pos += der[1] & 0x7f;
+  const readInt = () => {
+    pos += 1; // 0x02
+    const len = der[pos]; pos += 1;
+    let bytes = der.slice(pos, pos + len); pos += len;
+    while (bytes.length > 32 && bytes[0] === 0) bytes = bytes.slice(1);
+    const out = new Uint8Array(32);
+    out.set(bytes, 32 - bytes.length);
+    return out;
+  };
+  const r = readInt();
+  const s = readInt();
+  const raw = new Uint8Array(64);
+  raw.set(r); raw.set(s, 32);
+  return raw;
+}
+
+function b64urlDecode(s: string): Uint8Array {
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = b64.length % 4 ? "=".repeat(4 - (b64.length % 4)) : "";
+  return Uint8Array.from(atob(b64 + pad), (c) => c.charCodeAt(0));
+}
+async function hmacHex(env: AuthEnv, text: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw", enc.encode(env.AUTH_PEPPER || "adlix"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(text));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+// Challenge bound to a user, signed, 5 minutes. Cookie: userId.challenge.exp.sig
+async function passkeyChallengeCookie(env: AuthEnv, userId: string): Promise<{ challenge: string; cookieValue: string }> {
+  const challenge = randomToken(32);
+  const exp = Date.now() + 5 * 60_000;
+  const sig = await hmacHex(env, `${userId}.${challenge}.${exp}`);
+  return { challenge, cookieValue: `${userId}.${challenge}.${exp}.${sig}` };
+}
+async function readPasskeyChallenge(env: AuthEnv, request: Request): Promise<{ userId: string; challenge: string } | null> {
+  const raw = readCookie(request, "adlix_passkey");
+  if (!raw) return null;
+  const [userId, challenge, exp, sig] = raw.split(".");
+  if (!userId || !challenge || !exp || !sig) return null;
+  if (Number(exp) < Date.now()) return null;
+  const expected = await hmacHex(env, `${userId}.${challenge}.${exp}`);
+  return timingSafeEqual(expected, sig) ? { userId, challenge } : null;
+}
+// Minimal CBOR decoder (maps, arrays, strings, bytes, ints) for attestation.
+function cborDecode(bytes: Uint8Array, offset = 0): { value: any; next: number } {
+  const first = bytes[offset];
+  const major = first >> 5;
+  let ai = first & 0x1f;
+  let pos = offset + 1;
+  let arg: number;
+  if (ai < 24) arg = ai;
+  else if (ai === 24) { arg = bytes[pos]; pos += 1; }
+  else if (ai === 25) { arg = (bytes[pos] << 8) | bytes[pos + 1]; pos += 2; }
+  else if (ai === 26) { arg = bytes[pos] * 2 ** 24 + (bytes[pos + 1] << 16) + (bytes[pos + 2] << 8) + bytes[pos + 3]; pos += 4; }
+  else if (ai === 27) { arg = Number(BigInt(bytes[pos]) * 2n ** 56n + BigInt(bytes[pos + 4]) * 2n ** 24n); pos += 8; }
+  else throw new Error("cbor");
+  if (major === 0) return { value: arg, next: pos };
+  if (major === 1) return { value: -1 - arg, next: pos };
+  if (major === 2) return { value: bytes.slice(pos, pos + arg), next: pos + arg };
+  if (major === 3) return { value: new TextDecoder().decode(bytes.slice(pos, pos + arg)), next: pos + arg };
+  if (major === 4) {
+    const arr: any[] = [];
+    for (let i = 0; i < arg; i++) { const r = cborDecode(bytes, pos); arr.push(r.value); pos = r.next; }
+    return { value: arr, next: pos };
+  }
+  if (major === 5) {
+    const map = new Map<any, any>();
+    for (let i = 0; i < arg; i++) {
+      const k = cborDecode(bytes, pos); pos = k.next;
+      const v = cborDecode(bytes, pos); pos = v.next;
+      map.set(k.value, v.value);
+    }
+    return { value: map, next: pos };
+  }
+  if (major === 7) return { value: arg === 20 ? false : arg === 21 ? true : null, next: pos };
+  throw new Error("cbor major");
+}
+function parseAuthData(authData: Uint8Array) {
+  const flags = authData[32];
+  const counter = (authData[33] << 24) | (authData[34] << 16) | (authData[35] << 8) | authData[36];
+  let credentialId: Uint8Array | null = null;
+  let publicKeyJwk: any = null;
+  if (flags & 0x40) {
+    const credLen = (authData[53] << 8) | authData[54];
+    credentialId = authData.slice(55, 55 + credLen);
+    const cose = cborDecode(authData, 55 + credLen).value as Map<any, any>;
+    const x = cose.get(-2) as Uint8Array;
+    const y = cose.get(-3) as Uint8Array;
+    if (x && y) {
+      publicKeyJwk = { kty: "EC", crv: "P-256", x: b64url(x), y: b64url(y), ext: true };
+    }
+  }
+  return { flags, counter: counter >>> 0, credentialId, publicKeyJwk };
+}
+async function verifyClientData(
+  clientDataJSON: Uint8Array, type: string, challenge: string, origin: string
+): Promise<boolean> {
+  try {
+    const data = JSON.parse(new TextDecoder().decode(clientDataJSON));
+    return data.type === type && data.challenge === challenge && data.origin === origin;
+  } catch { return false; }
 }

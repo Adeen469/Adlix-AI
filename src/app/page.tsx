@@ -242,6 +242,18 @@ export default function AdlixWorkspacePage() {
   const [shareOpen, setShareOpen] = useState(false);
   const [shareTargetId, setShareTargetId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mfa, setMfa] = useState<{ method: string; passkey: any } | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaMsg, setMfaMsg] = useState("");
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!new URLSearchParams(window.location.search).get("mfa")) return;
+    const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+    fetch(`${apiBase}/api/v1/auth/mfa/options`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => { if (data?.ok) setMfa({ method: data.method, passkey: data.passkey }); })
+      .catch(() => {});
+  }, []);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<string>("general");
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -2000,6 +2012,88 @@ export default function AdlixWorkspacePage() {
           setActiveConversationId(id);
         }}
       />
+
+
+      {mfa && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+            <h2 className="text-base font-semibold">One more step</h2>
+            <p className="mt-1 text-sm text-[var(--muted-foreground)]">
+              {mfa.method === "passkey"
+                ? "Confirm with your fingerprint, face or device PIN to finish signing in."
+                : mfa.method === "totp"
+                  ? "Enter the code from your authenticator app."
+                  : "We emailed you a 6-digit code."}
+            </p>
+            {mfa.method !== "passkey" && (
+              <input
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="6-digit code"
+                inputMode="numeric"
+                className="mt-4 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2.5 text-center text-lg tracking-[0.4em] outline-none"
+              />
+            )}
+            {mfaMsg && <p className="mt-3 text-sm text-rose-500">{mfaMsg}</p>}
+            <button
+              type="button"
+              className="mt-4 w-full rounded-xl bg-[#10a37f] py-2.5 text-sm font-semibold text-white hover:bg-[#0e906f]"
+              onClick={async () => {
+                const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+                try {
+                  if (mfa.method === "passkey" && mfa.passkey) {
+                    const toBuf = (s: string) => {
+                      const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+                      const pad = b64.length % 4 ? "=".repeat(4 - (b64.length % 4)) : "";
+                      return Uint8Array.from(atob(b64 + pad), (c) => c.charCodeAt(0)).buffer;
+                    };
+                    const toB64 = (buf: ArrayBuffer) => {
+                      let s = "";
+                      new Uint8Array(buf).forEach((b) => (s += String.fromCharCode(b)));
+                      return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+                    };
+                    const cred = (await navigator.credentials.get({
+                      publicKey: {
+                        ...mfa.passkey,
+                        challenge: toBuf(mfa.passkey.challenge),
+                        allowCredentials: (mfa.passkey.allowCredentials ?? []).map((c: any) => ({
+                          type: "public-key", id: toBuf(c.id),
+                        })),
+                      },
+                    })) as PublicKeyCredential | null;
+                    if (!cred) throw new Error("Passkey sign-in was cancelled.");
+                    const assertion = cred.response as AuthenticatorAssertionResponse;
+                    const res = await fetch(`${apiBase}/api/v1/auth/passkey/login/verify`, {
+                      method: "POST", credentials: "include",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        credentialId: toB64(cred.rawId),
+                        authenticatorData: toB64(assertion.authenticatorData),
+                        clientDataJSON: toB64(assertion.clientDataJSON),
+                        signature: toB64(assertion.signature),
+                      }),
+                    });
+                    if (!res.ok) throw new Error("Passkey could not be verified.");
+                  } else {
+                    const res = await fetch(`${apiBase}/api/v1/auth/mfa/verify`, {
+                      method: "POST", credentials: "include",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ code: mfaCode }),
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(data.error || "Code is wrong or expired.");
+                  }
+                  window.location.href = window.location.pathname;
+                } catch (e) {
+                  setMfaMsg(e instanceof Error ? e.message : "Verification failed.");
+                }
+              }}
+            >
+              {mfa.method === "passkey" ? "Use passkey" : "Verify code"}
+            </button>
+          </div>
+        </div>
+      )}
 
       <AuthModal
         open={authOpen}
