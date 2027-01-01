@@ -226,8 +226,8 @@ export default {
         return new Response(authResponse.body, { status: authResponse.status, headers });
       }
 
-      // GET /api/v1/health
-      if (request.method === "GET" && url.pathname === "/api/v1/health") {
+      // GET|HEAD /api/v1/health
+      if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/api/v1/health") {
         return new Response(
           JSON.stringify({
             ok: true,
