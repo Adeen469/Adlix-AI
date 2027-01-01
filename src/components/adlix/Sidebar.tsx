@@ -118,6 +118,9 @@ export function Sidebar({
   const [guestAllowanceOpen, setGuestAllowanceOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [avatarLoadError, setAvatarLoadError] = useState(false);
+  const [avatarOverride, setAvatarOverride] = useState<string | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const guestAllowanceRef = useRef<HTMLDivElement | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -129,6 +132,52 @@ export function Sidebar({
   const [isDraggingWidth, setIsDraggingWidth] = useState(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const touchStartXRef = useRef<number | null>(null);
+
+
+  const handleAvatarFile = async (file: File) => {
+    if (file.size > 5 * 1024 * 1024) {
+      window.alert("Photo 5 MB se badi hai. Choti photo choose karo.");
+      return;
+    }
+    setAvatarBusy(true);
+    try {
+      const bitmap = await createImageBitmap(file);
+      const size = 512;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("canvas");
+      const side = Math.min(bitmap.width, bitmap.height);
+      ctx.drawImage(
+        bitmap,
+        (bitmap.width - side) / 2,
+        (bitmap.height - side) / 2,
+        side,
+        side,
+        0,
+        0,
+        size,
+        size,
+      );
+      const image = canvas.toDataURL("image/jpeg", 0.85);
+      const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+      const res = await fetch(`${apiBase}/api/v1/auth/avatar`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Upload failed");
+      setAvatarOverride(data.avatar || image);
+      setAvatarLoadError(false);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Photo upload nahi hui.");
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
 
   useEffect(() => {
     setAvatarLoadError(false);
@@ -936,6 +985,27 @@ export function Sidebar({
                     <button
                       type="button"
                       role="menuitem"
+                      disabled={avatarBusy}
+                      onClick={() => avatarInputRef.current?.click()}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors disabled:opacity-50"
+                    >
+                      <UserIcon className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                      {avatarBusy ? "Uploading photo..." : "Change photo"}
+                    </button>
+                    <input
+                      ref={avatarInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) void handleAvatarFile(file);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      role="menuitem"
                       onClick={() => {
                         setProfileMenuOpen(false);
                         onOpenSettings("general");
@@ -989,9 +1059,9 @@ export function Sidebar({
                 aria-label="Account profile menu"
                 className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left hover:bg-[var(--surface-hover)] transition-colors"
               >
-                {userAvatarUrl && !avatarLoadError ? (
+                {(avatarOverride || userAvatarUrl) && !avatarLoadError ? (
                   <img
-                    src={userAvatarUrl}
+                    src={avatarOverride || userAvatarUrl || ""}
                     alt={userDisplayName || userEmail || "User avatar"}
                     referrerPolicy="no-referrer"
                     onError={() => setAvatarLoadError(true)}
@@ -1009,7 +1079,7 @@ export function Sidebar({
                     {userDisplayName || userEmail}
                   </div>
                   <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                    {userDisplayName && userEmail ? userEmail : "Free · Synced"}
+                    "Free"
                   </div>
                 </div>
                 <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />

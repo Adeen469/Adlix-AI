@@ -354,6 +354,7 @@ export default function AdlixWorkspacePage() {
         setUserEmail(data.user.email || null);
         setUserId(data.user.id || null);
         setUserDisplayName(data.user.display_name || null);
+        setUserAvatarUrl(data.user.avatar || null);
         setAuthInitialError("");
         setAuthOpen(false);
       })

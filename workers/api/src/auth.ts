@@ -205,7 +205,7 @@ export async function sessionUser(env: AuthEnv, request: Request) {
   );
   const session = rows?.[0];
   if (!session || new Date(session.expires_at).getTime() < Date.now()) return null;
-  const users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status&limit=1`);
+  const users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status,avatar_url,avatar_data&limit=1`);
   const user = users?.[0];
   return user && user.status === "active" ? user : null;
 }
@@ -326,7 +326,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       headers: { Authorization: `Bearer ${tokens.access_token}` },
     });
     if (!profileRes.ok) return Response.redirect(`${appUrl}/?auth_error=google`, 302);
-    const profile = (await profileRes.json()) as { email?: string; email_verified?: boolean; name?: string };
+    const profile = (await profileRes.json()) as { email?: string; email_verified?: boolean; name?: string; picture?: string };
     const email = normalizeEmail(profile.email || "");
     if (!email || profile.email_verified === false) {
       return Response.redirect(`${appUrl}/?auth_error=google`, 302);
@@ -339,16 +339,23 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
           email,
           password_hash: await hashPassword(randomToken(32), env.AUTH_PEPPER || ""),
           display_name: profile.name || email.split("@")[0],
+          avatar_url: profile.picture || null,
           status: "active",
           role: "user",
         }),
       });
       user = created;
-    } else if (user.status === "pending") {
-      await db(env, `adlix_users?id=eq.${user.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status: "active" }),
-      });
+    } else {
+      const patch: Record<string, unknown> = {};
+      if (user.status === "pending") patch.status = "active";
+      if (profile.picture && !user.avatar_data) patch.avatar_url = profile.picture;
+      if (profile.name && !user.display_name) patch.display_name = profile.name;
+      if (Object.keys(patch).length) {
+        await db(env, `adlix_users?id=eq.${user.id}`, {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        });
+      }
     }
     if (user.status === "disabled") return Response.redirect(`${appUrl}/?auth_error=restricted`, 302);
     const session = await createSession(env, user.id);
@@ -534,7 +541,36 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
   // Who am I
   if (request.method === "GET" && path === "/api/v1/auth/me") {
     const user = await sessionUser(env, request);
-    return user ? json({ ok: true, user }) : json({ ok: false }, 401);
+    if (!user) return json({ ok: false }, 401);
+    const { avatar_data, avatar_url, ...rest } = user;
+    return json({ ok: true, user: { ...rest, avatar: avatar_data || avatar_url || null } });
+  }
+
+
+  // Avatar upload: client compresses to <=512px; server caps stored size.
+  if (request.method === "POST" && path === "/api/v1/auth/avatar") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const data = String(body.image || "");
+    const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(data);
+    if (!match) return json({ error: "Please choose a JPG, PNG or WebP image." }, 400);
+    if (data.length > 700_000) return json({ error: "Image is too large after compression." }, 413);
+    await db(env, `adlix_users?id=eq.${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ avatar_data: data }),
+    });
+    return json({ ok: true, avatar: data });
+  }
+
+  // Remove uploaded avatar (falls back to Google photo / initial)
+  if (request.method === "DELETE" && path === "/api/v1/auth/avatar") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    await db(env, `adlix_users?id=eq.${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ avatar_data: null }),
+    });
+    return json({ ok: true, avatar: user.avatar_url || null });
   }
 
   // Password reset request (generic response, same-browser not required)
