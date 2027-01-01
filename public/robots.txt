@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://adlix.adeengamers946.workers.dev/sitemap.xml
+Sitemap: https://ai.adlix.workers.dev/sitemap.xml
