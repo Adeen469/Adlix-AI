@@ -778,23 +778,23 @@ export default {
             if (byok.provider === "groq") {
               endpoint = "https://api.groq.com/openai/v1/chat/completions";
               usedModel =
-                byok.modelId ||
-                (usedModel.includes("gpt-oss") || usedModel.includes("qwen")
+                modelId !== "auto" &&
+                (usedModel.includes("gpt-oss") || usedModel.includes("qwen"))
                   ? usedModel
-                  : autoModel);
+                  : byok.modelId || autoModel;
             } else if (byok.provider === "openrouter") {
               endpoint = "https://openrouter.ai/api/v1/chat/completions";
               usedModel =
-                byok.modelId ||
-                (usedModel.includes("/") && !usedModel.includes("gpt-oss")
+                modelId !== "auto" && usedModel.includes("/")
                   ? usedModel
-                  : "openrouter/free");
+                  : byok.modelId || "openrouter/free";
             } else if (byok.provider === "gemini") {
               endpoint =
                 "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
               usedModel =
-                byok.modelId ||
-                (usedModel.startsWith("gemini") ? usedModel : "gemini-3.5-flash-lite");
+                modelId !== "auto" && usedModel.startsWith("gemini")
+                  ? usedModel
+                  : byok.modelId || "gemini-3.1-flash-lite";
             } else if (byok.provider === "custom") {
               const base = String(byok.baseUrl || "").replace(/\/+$/, "");
               let host = "";
