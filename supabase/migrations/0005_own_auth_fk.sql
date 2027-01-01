@@ -21,6 +21,19 @@ begin
   end loop;
 end $$;
 
+
+-- Remove orphan rows from the old Supabase-Auth era (their users are gone).
+delete from public.profiles where id not in (select id from public.adlix_users);
+delete from public.folders where user_id not in (select id from public.adlix_users);
+delete from public.conversations where user_id not in (select id from public.adlix_users);
+delete from public.messages where user_id not in (select id from public.adlix_users);
+delete from public.canvas_documents where user_id not in (select id from public.adlix_users);
+delete from public.memories where user_id not in (select id from public.adlix_users);
+delete from public.shared_chats where user_id not in (select id from public.adlix_users);
+delete from public.attachments where user_id not in (select id from public.adlix_users);
+delete from public.quota_reservations where user_id is not null and user_id not in (select id from public.adlix_users);
+delete from public.usage_events where user_id is not null and user_id not in (select id from public.adlix_users);
+
 alter table public.profiles
   add constraint profiles_id_adlix_fk
   foreign key (id) references public.adlix_users(id) on delete cascade;
