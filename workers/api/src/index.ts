@@ -829,31 +829,36 @@ export default {
               let err: unknown = e;
               const m0 = e instanceof Error ? e.message : "";
               if (m0.startsWith("HTTP_429") && !fullText) {
-                // Retry smaller, then on the lighter Groq model.
-                try {
-                  await tryOpenAIStream(endpoint, byok.apiKey, usedModel, 1024);
-                  err = null;
-                } catch (e2) {
-                  err = e2;
-                  if (
-                    byok.provider === "groq" &&
-                    usedModel.includes("gpt-oss-120b") &&
-                    !fullText
-                  ) {
-                    try {
-                      usedModel = "openai/gpt-oss-20b";
-                      await tryOpenAIStream(endpoint, byok.apiKey, usedModel, 1024);
-                      err = null;
-                    } catch (e3) {
-                      err = e3;
-                    }
+                // Retry smaller, then walk other models: each Groq model
+                // has its own daily request limit, so a fresh model on
+                // the same key usually answers.
+                const ladder =
+                  byok.provider === "groq"
+                    ? [
+                        usedModel,
+                        "openai/gpt-oss-20b",
+                        "openai/gpt-oss-120b",
+                        "qwen/qwen3-32b",
+                      ].filter((m, i, a) => a.indexOf(m) === i)
+                    : [usedModel];
+                for (const model of ladder) {
+                  if (fullText) break;
+                  try {
+                    usedModel = model;
+                    await tryOpenAIStream(endpoint, byok.apiKey, model, 1024);
+                    err = null;
+                    break;
+                  } catch (e2) {
+                    err = e2;
+                    const mm = e2 instanceof Error ? e2.message : "";
+                    if (!mm.startsWith("HTTP_429")) break;
                   }
                 }
               }
               if (err) {
               const m = err instanceof Error ? err.message : "";
               const status = m.startsWith("HTTP_") ? m.slice(5, 8) : "";
-              const detail = m.includes(":") ? m.slice(m.indexOf(":") + 1) : "";
+              const detail = (m.includes(":") ? m.slice(m.indexOf(":") + 1) : "").replace(/organization org_[a-z0-9]+/i, "your account");
               if (status === "401" || status === "403") {
                 throw new Error(
                   `Your ${byok.provider} API key was rejected (HTTP ${status}). Check the key in Settings > API Keys.`
