@@ -8,6 +8,7 @@ import {
   MessageSquareDashed,
   PanelLeft,
   Phone,
+  ArchiveRestore,
   PanelRight,
   Share,
   SquarePen,
@@ -33,6 +34,8 @@ interface TopBarProps {
   temporaryChat: boolean;
   onToggleTemporaryChat: () => void;
   onStartVoiceCall?: () => void;
+  activeChatArchived?: boolean;
+  onUnarchiveActiveChat?: () => void;
   canShare: boolean;
   onOpenShare: () => void;
   canvasOpen: boolean;
@@ -53,6 +56,8 @@ export function TopBar({
   temporaryChat,
   onToggleTemporaryChat,
   onStartVoiceCall,
+  activeChatArchived,
+  onUnarchiveActiveChat,
   canShare,
   onOpenShare,
   canvasOpen,
@@ -307,6 +312,18 @@ export function TopBar({
 
       {/* Right: Icon-only Temporary Chat, Share (when active), Canvas */}
       <div className="flex shrink-0 items-center gap-1">
+        {activeChatArchived && onUnarchiveActiveChat && (
+          <ActionTooltip label="Unarchive chat">
+            <button
+              type="button"
+              onClick={onUnarchiveActiveChat}
+              aria-label="Unarchive chat"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors shrink-0"
+            >
+              <ArchiveRestore className="h-4 w-4" />
+            </button>
+          </ActionTooltip>
+        )}
         {onStartVoiceCall && (
           <ActionTooltip label="Voice call">
             <button

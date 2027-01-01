@@ -1811,6 +1811,17 @@ export default function AdlixWorkspacePage() {
               setTempActiveBranch({});
             }}
             onStartVoiceCall={() => setVoiceCallOpen(true)}
+            activeChatArchived={Boolean(activeConversation?.isArchived && !temporaryChat)}
+            onUnarchiveActiveChat={() => {
+              if (!activeConversationId) return;
+              setConversations((prev) =>
+                prev.map((c) =>
+                  c.id === activeConversationId ? { ...c, isArchived: false } : c
+                )
+              );
+              syncConversationById(activeConversationId, { isArchived: false });
+              notify("success", "Chat unarchived.");
+            }}
             canShare={Boolean(activeConversation && activeConversation.messages.length > 0 && !temporaryChat)}
             onOpenShare={() => {
               setShareTargetId(activeConversationId);
