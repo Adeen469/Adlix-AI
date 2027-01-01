@@ -164,6 +164,70 @@ async function sendMail(env: AuthEnv, to: string, subject: string, html: string)
   }
 }
 
+
+// ---------- organization-style email ----------
+function esc(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function requestInfo(request: Request): { ip: string; place: string; device: string; time: string } {
+  const cf = (request as unknown as { cf?: Record<string, string> }).cf || {};
+  const ip = request.headers.get("CF-Connecting-IP") || "Unknown";
+  const place = [cf.city, cf.region, cf.country].filter(Boolean).join(", ") || "Unknown location";
+  const ua = request.headers.get("User-Agent") || "";
+  const device = /Android/i.test(ua) ? "Android phone"
+    : /iPhone|iPad/i.test(ua) ? "iPhone/iPad"
+    : /Windows/i.test(ua) ? "Windows PC"
+    : /Macintosh/i.test(ua) ? "Mac"
+    : /Linux/i.test(ua) ? "Linux"
+    : "Unknown device";
+  const browser = /Edg\//.test(ua) ? "Edge"
+    : /Chrome\//.test(ua) ? "Chrome"
+    : /Firefox\//.test(ua) ? "Firefox"
+    : /Safari\//.test(ua) ? "Safari"
+    : "";
+  const time = new Date().toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short",
+  }) + " IST";
+  return { ip, place, device: browser ? `${device} · ${browser}` : device, time };
+}
+
+function mailLayout(appUrl: string, title: string, bodyHtml: string): string {
+  return `<!doctype html><html><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;padding:32px 16px;"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e4e4e7;">
+<tr><td style="background:#0b0f0e;padding:22px 32px;">
+<table role="presentation" cellpadding="0" cellspacing="0"><tr>
+<td><img src="${appUrl}/icon-192.png" width="36" height="36" alt="Adlix" style="border-radius:9px;display:block;"></td>
+<td style="padding-left:12px;color:#ffffff;font-size:20px;font-weight:700;letter-spacing:.2px;">Adlix</td>
+</tr></table></td></tr>
+<tr><td style="padding:32px;">
+<h1 style="margin:0 0 14px;font-size:21px;line-height:1.3;color:#111827;">${title}</h1>
+${bodyHtml}
+</td></tr>
+<tr><td style="padding:18px 32px;border-top:1px solid #e4e4e7;color:#71717a;font-size:12px;line-height:1.6;">
+This is an automatic security email from Adlix. Please do not reply.<br>
+<a href="${appUrl}" style="color:#0f766e;text-decoration:none;">ai.adlix.workers.dev</a>
+</td></tr>
+</table></td></tr></table></body></html>`;
+}
+
+function mailButton(href: string, label: string): string {
+  return `<p style="margin:22px 0;"><a href="${href}" style="display:inline-block;background:#10a37f;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:12px 26px;border-radius:10px;">${label}</a></p>`;
+}
+
+function infoTable(info: { ip: string; place: string; device: string; time: string }): string {
+  const row = (k: string, v: string) =>
+    `<tr><td style="padding:7px 12px;color:#71717a;font-size:13px;white-space:nowrap;">${k}</td><td style="padding:7px 12px;color:#111827;font-size:13px;font-weight:600;">${esc(v)}</td></tr>`;
+  return `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;background:#fafafa;border:1px solid #e4e4e7;border-radius:12px;margin:18px 0;">
+${row("Location", info.place)}${row("IP address", info.ip)}${row("Device", info.device)}${row("Time", info.time)}
+</table>`;
+}
+
+function para(text: string): string {
+  return `<p style="margin:0 0 12px;font-size:15px;line-height:1.65;color:#374151;">${text}</p>`;
+}
+
 // ---------- cookies ----------
 function cookie(name: string, value: string, maxAgeSec: number): string {
   return `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeSec}`;
@@ -232,15 +296,6 @@ async function mailAllowed(env: AuthEnv, userId: string, ipHash: string): Promis
   return true;
 }
 
-async function ipRestricted(env: AuthEnv, ipHash: string): Promise<boolean> {
-  if (!ipHash) return false;
-  const rows = await db(
-    env,
-    `adlix_tokens?browser_hash=eq.${ipHash}&kind=eq.password_reset&select=expires_at&order=created_at.desc&limit=1`,
-  );
-  return Boolean(rows?.[0] && new Date(rows[0].expires_at).getTime() > Date.now());
-}
-
 async function recordAbuse(env: AuthEnv, user: any, ipHash: string): Promise<void> {
   const dayAgo = new Date(Date.now() - 86400_000).toISOString();
   const rows = await db(
@@ -253,23 +308,11 @@ async function recordAbuse(env: AuthEnv, user: any, ipHash: string): Promise<voi
     method: "PATCH",
     body: JSON.stringify({ status: "disabled", locked_until: until }),
   });
-  if (ipHash) {
-    await db(env, "adlix_tokens", {
-      method: "POST",
-      body: JSON.stringify({
-        user_id: user.id,
-        kind: "password_reset",
-        token_hash: "ip-restriction",
-        browser_hash: ipHash,
-        expires_at: until,
-      }),
-    });
-  }
   await sendMail(
     env,
     OWNER_ALERT_EMAIL,
     "Adlix security alert: user restricted for 1 month",
-    `<p>Hello Adeen,</p><p>A user kept requesting login codes without signing in, even after rate limits.</p><p>User email: ${user.email}</p><p>Action taken: the account and the IP address are both restricted for 1 month, until ${until}.</p><p>This is an automatic alert from Adlix.</p>`,
+    `<p>Hello Adeen,</p><p>A user kept requesting login codes without signing in, even after rate limits.</p><p>User email: ${user.email}</p><p>Action taken: the account is restricted for 1 month, until ${until}.</p><p>This is an automatic alert from Adlix.</p>`,
   );
 }
 
@@ -414,11 +457,18 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
         expires_at: new Date(Date.now() + ACTIVATION_HOURS * 3600_000).toISOString(),
       }),
     });
+    const info = requestInfo(request);
     const sent = await sendMail(
       env,
       email,
       "Activate your Adlix account",
-      `<p>Welcome to Adlix.</p><p><a href="${appUrl}/activate?token=${token}">Activate your account</a></p><p>Open this link in the same browser where you registered. It expires in ${ACTIVATION_HOURS} hours.</p>`,
+      mailLayout(appUrl, "Welcome to Adlix", [
+        para(`Hi <b>${esc(email.split("@")[0])}</b>, your Adlix account has been created. Tap the button below to activate it and start chatting.`),
+        mailButton(`${appUrl}/activate?token=${token}`, "Activate your account"),
+        para(`Open this link in the same browser where you registered. It expires in ${ACTIVATION_HOURS} hours.`),
+        infoTable(info),
+        para("If you did not create this account, you can ignore this email."),
+      ].join("")),
     );
     if (!sent) {
       return json({ error: "We could not send the activation email. This is a system issue on our side, please try again in a few minutes." }, 502);
@@ -493,9 +543,6 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
     if (needs2fa && !body.code) {
       if (user.email_otp_2fa && !user.totp_enabled) {
         const ipHash = await sha256Hex(request.headers.get("CF-Connecting-IP") || "");
-        if (await ipRestricted(env, ipHash)) {
-          return json({ error: "This network is restricted. Try again later." }, 403);
-        }
         if (!(await mailAllowed(env, user.id, ipHash))) {
           await recordAbuse(env, user, ipHash);
           return json({ error: "Too many code requests. Wait a while and try again." }, 429);
@@ -510,7 +557,11 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
             expires_at: new Date(Date.now() + OTP_MINUTES * 60_000).toISOString(),
           }),
         });
-        await sendMail(env, user.email, "Your Adlix login code", `<p>Your code is <b>${code}</b>. It expires in ${OTP_MINUTES} minutes.</p>`);
+        await sendMail(env, user.email, "Your Adlix login code", mailLayout(appUrl, "Your login code", [
+          para("Use this code to finish signing in to Adlix:"),
+          `<p style="margin:18px 0;text-align:center;"><span style="display:inline-block;background:#0b0f0e;color:#ffffff;font-size:30px;font-weight:700;letter-spacing:8px;padding:14px 24px;border-radius:12px;">${code}</span></p>`,
+          para(`It expires in ${OTP_MINUTES} minutes. Never share this code with anyone.`),
+        ].join("")));
       }
       return json({ ok: false, needs2fa: true, method: user.totp_enabled ? "totp" : "email_otp" }, 401);
     }
@@ -522,6 +573,18 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
     }
 
     const session = await createSession(env, user.id);
+    const info = requestInfo(request);
+    await sendMail(
+      env,
+      user.email,
+      "New sign-in to your Adlix account",
+      mailLayout(appUrl, "New sign-in to Adlix", [
+        para(`Hi <b>${esc(user.display_name || user.email.split("@")[0])}</b>, your Adlix account was just signed in.`),
+        infoTable(info),
+        para("If this was you, no action is needed. If you do not recognize this sign-in, change your password right away."),
+        mailButton(appUrl, "Open Adlix"),
+      ].join("")),
+    ).catch(() => false);
     return json(
       { ok: true, user: { email: user.email, displayName: user.display_name, role: user.role } },
       200,
@@ -588,7 +651,12 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
           expires_at: new Date(Date.now() + 3600_000).toISOString(),
         }),
       });
-      await sendMail(env, email!, "Reset your Adlix password", `<p><a href="${appUrl}/reset?token=${token}">Reset password</a>. Expires in 1 hour.</p>`);
+      await sendMail(env, email!, "Reset your Adlix password", mailLayout(appUrl, "Reset your password", [
+        para("We received a request to reset your Adlix password."),
+        mailButton(`${appUrl}/reset?token=${token}`, "Reset password"),
+        para("This link expires in 1 hour. If you did not ask for this, ignore this email."),
+        infoTable(requestInfo(request)),
+      ].join("")));
     }
     return json(GENERIC);
   }
