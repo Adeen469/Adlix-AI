@@ -38,16 +38,22 @@ export function VoiceCall({ open, onClose, onSend, isStreaming, lastAssistantTex
   stateRef.current = state;
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const spokenCharsRef = useRef(0);
+  const speakQueueRef = useRef<string[]>([]);
+  const speakingRef = useRef(false);
 
-  const speak = useCallback(async (text: string) => {
-    const clean = stripMarkdown(text).slice(0, 1400);
-    if (!clean) {
-      setState("listening");
+  const playNext = useCallback(async () => {
+    if (speakingRef.current) return;
+    const next = speakQueueRef.current.shift();
+    if (!next) {
+      if (openRef.current && stateRef.current === "speaking") setState("listening");
       return;
     }
+    speakingRef.current = true;
     setState("speaking");
-    const done = () => {
-      if (openRef.current && stateRef.current === "speaking") setState("listening");
+    const after = () => {
+      speakingRef.current = false;
+      void playNext();
     };
     try {
       // Human-like voice from the Adlix API (Groq Orpheus).
@@ -56,7 +62,7 @@ export function VoiceCall({ open, onClose, onSend, isStreaming, lastAssistantTex
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: clean }),
+        body: JSON.stringify({ text: next }),
       });
       if (!res.ok) throw new Error("tts failed");
       const blob = await res.blob();
@@ -65,33 +71,66 @@ export function VoiceCall({ open, onClose, onSend, isStreaming, lastAssistantTex
       audioRef.current = audio;
       audio.onended = () => {
         URL.revokeObjectURL(url);
-        done();
+        after();
       };
       audio.onerror = () => {
         URL.revokeObjectURL(url);
-        done();
+        after();
       };
       await audio.play();
     } catch {
       // Fallback: browser voice.
       if (!("speechSynthesis" in window)) {
-        done();
+        after();
         return;
       }
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(clean);
+      const utter = new SpeechSynthesisUtterance(next);
       utter.lang = "en-US";
-      utter.rate = 1.02;
+      utter.rate = 1.05;
       const voices = window.speechSynthesis.getVoices();
       const natural =
         voices.find((v) => /natural|neural|online/i.test(v.name) && v.lang.startsWith("en")) ||
         voices.find((v) => v.lang === "en-US");
       if (natural) utter.voice = natural;
-      utter.onend = done;
-      utter.onerror = done;
+      utter.onend = after;
+      utter.onerror = after;
       window.speechSynthesis.speak(utter);
     }
   }, []);
+
+  // Speak sentences as they stream in, so the reply starts almost instantly.
+  const speakStreaming = useCallback(
+    (fullText: string, finished: boolean) => {
+      const clean = stripMarkdown(fullText);
+      const pending = clean.slice(spokenCharsRef.current);
+      if (!pending.trim()) {
+        if (finished && !speakingRef.current && speakQueueRef.current.length === 0) {
+          if (openRef.current && stateRef.current === "thinking") setState("listening");
+        }
+        return;
+      }
+      const parts = pending.match(/[^.!?]+[.!?]+\s*/g) || [];
+      let consumed = 0;
+      for (const part of parts) {
+        const sentence = part.trim();
+        if (sentence.length >= 12 || finished) {
+          speakQueueRef.current.push(sentence.slice(0, 400));
+          consumed += part.length;
+        } else {
+          break;
+        }
+      }
+      if (finished) {
+        const rest = pending.slice(consumed).trim();
+        if (rest) speakQueueRef.current.push(rest.slice(0, 400));
+        spokenCharsRef.current = clean.length;
+      } else {
+        spokenCharsRef.current += consumed;
+      }
+      void playNext();
+    },
+    [playNext]
+  );
 
   const startListening = useCallback(() => {
     const w = window as unknown as {
@@ -122,6 +161,8 @@ export function VoiceCall({ open, onClose, onSend, isStreaming, lastAssistantTex
       setTranscript(finalText || interim);
       if (finalText.trim() && !sentRef.current) {
         sentRef.current = true;
+        spokenCharsRef.current = 0;
+        speakQueueRef.current = [];
         setState("thinking");
         onSend(finalText.trim());
       }
@@ -159,6 +200,9 @@ export function VoiceCall({ open, onClose, onSend, isStreaming, lastAssistantTex
       return;
     }
     sentRef.current = false;
+    spokenCharsRef.current = 0;
+    speakQueueRef.current = [];
+    speakingRef.current = false;
     spokenForRef.current = lastAssistantText;
     setTranscript("");
     setError("");
@@ -167,15 +211,17 @@ export function VoiceCall({ open, onClose, onSend, isStreaming, lastAssistantTex
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Answer finished streaming: speak it, then listen again.
+  // Speak each sentence the moment it streams in; listen again when done.
   useEffect(() => {
-    if (!open || isStreaming) return;
-    if (stateRef.current !== "thinking") return;
+    if (!open) return;
+    if (stateRef.current !== "thinking" && stateRef.current !== "speaking") return;
     if (!lastAssistantText || lastAssistantText === spokenForRef.current) return;
-    spokenForRef.current = lastAssistantText;
-    sentRef.current = false;
-    speak(lastAssistantText);
-  }, [open, isStreaming, lastAssistantText, speak]);
+    if (!isStreaming) {
+      spokenForRef.current = lastAssistantText;
+      sentRef.current = false;
+    }
+    speakStreaming(lastAssistantText, !isStreaming);
+  }, [open, isStreaming, lastAssistantText, speakStreaming]);
 
   // Back to listening after speaking
   useEffect(() => {
