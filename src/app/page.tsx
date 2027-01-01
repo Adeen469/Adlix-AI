@@ -342,6 +342,27 @@ export default function AdlixWorkspacePage() {
     }
   }, [preferences.theme]);
 
+
+  // Own Adlix session (email/password + Google) — UI identity source
+  useEffect(() => {
+    let cancelled = false;
+    const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+    fetch(`${apiBase}/api/v1/auth/me`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.user) return;
+        setUserEmail(data.user.email || null);
+        setUserId(data.user.id || null);
+        setUserDisplayName(data.user.display_name || null);
+        setAuthInitialError("");
+        setAuthOpen(false);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Supabase Auth session listener & initial cloud hydration
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
@@ -1533,6 +1554,13 @@ export default function AdlixWorkspacePage() {
           onSignOut={async () => {
             const sb = getSupabaseBrowserClient();
             if (sb) await sb.auth.signOut();
+            try {
+              const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+              await fetch(`${apiBase}/api/v1/auth/logout`, {
+                method: "POST",
+                credentials: "include",
+              });
+            } catch {}
             authUserRef.current = null;
             isCloudSyncingRef.current = false;
             pendingConvOpsRef.current = createPendingConversationOps();
