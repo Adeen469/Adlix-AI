@@ -1,4 +1,4 @@
-import { handleAuth, sessionUser } from "./auth";
+import { handleAuth, sessionUser, getByokCredential } from "./auth";
 export interface KVNamespaceLike {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
@@ -605,6 +605,18 @@ export default {
         );
       }
 
+      // BYOK key saved on the server: client sends only the provider.
+      if (body.byok?.provider && !body.byok.apiKey && userId) {
+        const saved = await getByokCredential(env, userId, body.byok.provider);
+        if (saved) {
+          body.byok = {
+            provider: body.byok.provider,
+            apiKey: saved.apiKey,
+            modelId: body.byok.modelId || saved.modelId,
+            baseUrl: body.byok.baseUrl || saved.baseUrl,
+          };
+        }
+      }
       const hasByok = Boolean(body.byok?.apiKey);
       let maxOutputTokens = 4000;
       let reservationId: string | undefined;

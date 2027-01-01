@@ -282,6 +282,32 @@ export async function sessionUser(env: AuthEnv, request: Request) {
 }
 
 
+
+// BYOK keys: encrypted on the server, tied to the account, never
+// returned to the browser. Chat route uses this when the client
+// sends only the provider name.
+export async function getByokCredential(
+  env: AuthEnv,
+  userId: string,
+  provider: string
+): Promise<{ apiKey: string; modelId?: string; baseUrl?: string } | null> {
+  try {
+    const rows = await db(
+      env,
+      `adlix_byok_keys?user_id=eq.${userId}&provider=eq.${encodeURIComponent(provider)}&select=api_key_enc,model_id,base_url&limit=1`
+    );
+    const row = rows?.[0];
+    if (!row) return null;
+    return {
+      apiKey: await decryptTotpSecret(env, row.api_key_enc),
+      modelId: row.model_id || undefined,
+      baseUrl: row.base_url || undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 // ---------- abuse limits: OTP/activation spam ----------
 // Per email: max 3 mails/hour. Per IP: max 10/hour. 60s gap between mails.
 // Still abusing after limits (20 blocked attempts/day) -> restrict 1 month
@@ -814,6 +840,60 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
     return json({ ok: true });
   }
 
+
+  // BYOK keys on the server (encrypted), per account.
+  if (request.method === "GET" && path === "/api/v1/auth/byok") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const rows = await db(
+      env,
+      `adlix_byok_keys?user_id=eq.${user.id}&select=provider,model_id,base_url,key_hint&order=provider.asc`
+    ).catch(() => []);
+    return json({
+      ok: true,
+      keys: (rows ?? []).map((r: any) => ({
+        provider: r.provider,
+        modelId: r.model_id || undefined,
+        baseUrl: r.base_url || undefined,
+        hint: r.key_hint || undefined,
+      })),
+    });
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/byok") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const provider = String(body.provider || "").toLowerCase();
+    const apiKey = String(body.apiKey || "").trim();
+    if (!["groq", "openrouter", "gemini", "custom"].includes(provider) || apiKey.length < 8) {
+      return json({ error: "Pick a provider and paste a valid API key." }, 400);
+    }
+    await db(env, "adlix_byok_keys?on_conflict=user_id,provider", {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({
+        user_id: user.id,
+        provider,
+        api_key_enc: await encryptTotpSecret(env, apiKey),
+        key_hint: apiKey.slice(-4),
+        model_id: String(body.modelId || "").trim().slice(0, 200) || null,
+        base_url: String(body.baseUrl || "").trim().slice(0, 500) || null,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    return json({ ok: true });
+  }
+  if (request.method === "POST" && path === "/api/v1/auth/byok/delete") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const provider = String(body.provider || "").toLowerCase();
+    await db(
+      env,
+      `adlix_byok_keys?user_id=eq.${user.id}&provider=eq.${encodeURIComponent(provider)}`,
+      { method: "DELETE" }
+    );
+    return json({ ok: true });
+  }
+
   // 2FA status + settings (email OTP / authenticator app)
   if (request.method === "GET" && path === "/api/v1/auth/2fa") {
     const user = await sessionUser(env, request);
@@ -938,7 +1018,7 @@ export async function encryptTotpSecret(env: AuthEnv, secretB32: string): Promis
   const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await totpKey(env), enc.encode(secretB32));
   return `${b64url(iv)}.${b64url(new Uint8Array(cipher))}`;
 }
-async function decryptTotpSecret(env: AuthEnv, stored: string): Promise<string> {
+export async function decryptTotpSecret(env: AuthEnv, stored: string): Promise<string> {
   const [ivPart, cipherPart] = stored.split(".");
   const dec = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
   const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: dec(ivPart) }, await totpKey(env), dec(cipherPart));

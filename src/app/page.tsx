@@ -636,6 +636,46 @@ export default function AdlixWorkspacePage() {
     prevGuestLimitReachedRef.current = reached;
   }, [usage, userId, selectedByokProvider]);
 
+  // BYOK keys live on the server (encrypted, per account).
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    (async () => {
+      const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+      try {
+        // One-time migration: keys saved in this browser go to the server.
+        for (const cred of platformAdapter.listSessionByok()) {
+          if (!cred.apiKey) continue;
+          const res = await fetch(`${apiBase}/api/v1/auth/byok`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(cred),
+          });
+          if (res.ok) platformAdapter.removeSessionByok(cred.provider);
+        }
+        const res = await fetch(`${apiBase}/api/v1/auth/byok`, {
+          credentials: "include",
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        if (Array.isArray(data?.keys) && !cancelled) {
+          setByokCredentials(
+            data.keys.map((k: any) => ({
+              provider: k.provider,
+              apiKey: "",
+              modelId: k.modelId,
+              baseUrl: k.baseUrl,
+            }))
+          );
+        }
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
   // Profile upsert + Supabase cloud hydration + guest-to-account migration on login
   useEffect(() => {
     if (!hydrated || !userId) return;
@@ -2021,13 +2061,49 @@ export default function AdlixWorkspacePage() {
         onRefreshUsage={refreshServerTelemetry}
         byokCredentials={byokCredentials}
         onSaveByok={async (cred, passphrase) => {
+          if (userId) {
+            const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+            const res = await fetch(`${apiBase}/api/v1/auth/byok`, {
+              method: "POST",
+              credentials: "include",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(cred),
+            }).catch(() => null);
+            if (!res || !res.ok) {
+              notify("error", "Could not save the key on the server. Try again.");
+              return;
+            }
+            setByokCredentials((prev) => [
+              ...prev.filter((c) => c.provider !== cred.provider),
+              { ...cred, apiKey: "" },
+            ]);
+            notify(
+              "success",
+              `Saved ${cred.provider.toUpperCase()} key on the server for your account.`
+            );
+            return;
+          }
           await platformAdapter.saveByokCredential(cred, passphrase);
           setByokCredentials(platformAdapter.listSessionByok());
-          notify("success", `Saved ${cred.provider.toUpperCase()} BYOK key.`);
+          notify(
+            "success",
+            `Saved ${cred.provider.toUpperCase()} BYOK key in this browser. Sign in to save it on the server.`
+          );
         }}
         onRemoveByok={(provider) => {
           platformAdapter.removeSessionByok(provider);
-          setByokCredentials(platformAdapter.listSessionByok());
+          if (userId) {
+            const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+            void fetch(`${apiBase}/api/v1/auth/byok/delete`, {
+              method: "POST",
+              credentials: "include",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ provider }),
+            }).catch(() => {});
+          }
+          setByokCredentials((prev) =>
+            prev.filter((c) => c.provider !== provider)
+          );
           if (selectedByokProvider === provider) setSelectedByokProvider(null);
         }}
         onUnlockVault={async (passphrase) => {

@@ -899,7 +899,7 @@ export function SettingsModal({
                   type="password"
                   value={byokKey}
                   onChange={(e) => setByokKey(e.target.value)}
-                  placeholder="Paste API key (held in memory / encrypted vault)"
+                  placeholder="Paste API key (saved encrypted on the server)"
                   className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 text-xs outline-none"
                 />
 
