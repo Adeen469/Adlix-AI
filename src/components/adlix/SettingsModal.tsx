@@ -685,6 +685,9 @@ export function SettingsModal({
                   Privacy & Free-Tier Disclosures
                 </div>
                 <p>
+                  A cookie and local storage ID are used to enforce the guest message limit.
+                </p>
+                <p>
                   Server-managed AI requests route through Groq, OpenRouter, or Gemini free tiers; Google Gemini Free Tier data may be used by Google to improve its products under Google&apos;s API terms.
                 </p>
                 <p>
