@@ -110,8 +110,9 @@ async function findUser(env: AuthEnv, email: string) {
 }
 
 // ---------- mail (Gmail SMTP over Worker TCP sockets) ----------
+let lastMailError = "";
 async function sendMail(env: AuthEnv, to: string, subject: string, html: string): Promise<boolean> {
-  if (!env.GMAIL_USER || !env.GMAIL_APP_PASSWORD) return false;
+  if (!env.GMAIL_USER || !env.GMAIL_APP_PASSWORD) { lastMailError = "gmail env missing"; return false; }
   try {
     // @ts-ignore - cloudflare:sockets is a Workers runtime module
     const { connect } = await import("cloudflare:sockets");
@@ -159,7 +160,8 @@ async function sendMail(env: AuthEnv, to: string, subject: string, html: string)
     await socket.close();
     return dataReply.startsWith("250");
   } catch (err) {
-    console.log("sendMail failed:", String(err).slice(0, 300));
+    lastMailError = String(err).slice(0, 300);
+    console.log("sendMail failed:", lastMailError);
     return false;
   }
 }
@@ -471,7 +473,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       ].join("")),
     );
     if (!sent) {
-      return json({ error: "We could not send the activation email. This is a system issue on our side, please try again in a few minutes." }, 502);
+      return json({ error: "We could not send the activation email. This is a system issue on our side, please try again in a few minutes.", debug: lastMailError }, 502);
     }
     return json({ ok: true, message: "Activation link sent to your email." }, 200, {
       "Set-Cookie": cookie("adlix_browser", browserKey, ACTIVATION_HOURS * 3600),
