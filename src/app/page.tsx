@@ -2021,6 +2021,11 @@ export default function AdlixWorkspacePage() {
           if (userId) void deleteWorkspaceViaApi({ memoryIds: [id] });
         }}
         archivedConversations={conversations.filter((c) => c.isArchived)}
+        onOpenConversation={(id) => {
+          setTemporaryChat(false);
+          setActiveConversationId(id);
+          setSettingsOpen(false);
+        }}
         onUnarchiveConversation={(id) => {
           updateConversations((prev) =>
             prev.map((c) => (c.id === id ? { ...c, isArchived: false } : c))

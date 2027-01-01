@@ -50,6 +50,7 @@ interface SettingsModalProps {
   onDeleteMemory: (id: string) => void;
   archivedConversations: Conversation[];
   onUnarchiveConversation: (id: string) => void;
+  onOpenConversation?: (id: string) => void;
   onDeleteConversation: (id: string) => void;
   onExportAllData: () => void;
   onImportAllData: (jsonText: string) => void;
@@ -93,6 +94,7 @@ export function SettingsModal({
   onDeleteMemory,
   archivedConversations,
   onUnarchiveConversation,
+  onOpenConversation,
   onDeleteConversation,
   onExportAllData,
   onImportAllData,
@@ -1110,8 +1112,22 @@ export function SettingsModal({
                   key={c.id}
                   className="flex items-center justify-between rounded-xl border border-[var(--border)] px-3 py-2.5 text-xs"
                 >
-                  <span className="truncate font-medium">{c.title}</span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenConversation?.(c.id)}
+                    className="min-w-0 truncate text-left font-medium hover:underline"
+                    title="Open chat"
+                  >
+                    {c.title}
+                  </button>
                   <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenConversation?.(c.id)}
+                      className="rounded-lg border border-[var(--border)] px-2.5 py-1 hover:bg-[var(--surface-hover)]"
+                    >
+                      Open
+                    </button>
                     <button
                       type="button"
                       onClick={() => onUnarchiveConversation(c.id)}

@@ -779,7 +779,15 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
         parent_id: uuid.test(m.parentId || "") ? m.parentId : null,
         role: ["user", "assistant", "system"].includes(m.role) ? m.role : "user",
         content: String(m.content || "").slice(0, 200_000),
-        attachments: Array.isArray(m.attachments) ? m.attachments : [],
+        attachments: Array.isArray(m.attachments)
+          ? m.attachments.map((a: any) => ({
+              id: a?.id, name: String(a?.name || "file").slice(0, 200),
+              type: a?.type, size: a?.size,
+              extractedText: a?.extractedText
+                ? String(a.extractedText).slice(0, 8000)
+                : undefined,
+            }))
+          : [],
         citations: Array.isArray(m.sources) ? m.sources : [],
         provider_used: m.providerUsed || null, model_used: m.modelUsed || null,
         reaction: ["like", "dislike"].includes(m.reaction) ? m.reaction : null,
@@ -818,7 +826,21 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       ordered.push(m);
     };
     messages.forEach(visit);
-    await upsert("messages", ordered);
+    try {
+      await upsert("messages", ordered);
+    } catch {
+      // One bad row must not lose the whole chat: save row by row,
+      // dropping a broken parent link if needed.
+      for (const row of ordered) {
+        try {
+          await upsert("messages", [row]);
+        } catch {
+          try {
+            await upsert("messages", [{ ...row, parent_id: null, attachments: [] }]);
+          } catch {}
+        }
+      }
+    }
     await upsert("canvas_documents", canvas);
     await upsert("memories", memories);
     return json({ ok: true });

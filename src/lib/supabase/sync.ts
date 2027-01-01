@@ -623,8 +623,13 @@ export async function syncWorkspaceViaApi(items: {
     c.messages.map((m) => ({
       ...m,
       attachments: (m.attachments ?? []).map((a: any) => {
-        const { dataUrl, ...rest } = a ?? {};
-        return rest;
+        const { dataUrl, extractedText, ...rest } = a ?? {};
+        return {
+          ...rest,
+          extractedText: extractedText
+            ? String(extractedText).slice(0, 8000)
+            : undefined,
+        };
       }),
     }))
   );
