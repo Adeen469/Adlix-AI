@@ -1,0 +1,19 @@
+# Adlix AI
+
+> Adlix AI is a free AI chat workspace with fast streaming responses, multiple AI models, web search, a canvas editor, projects, memory, and cloud sync.
+
+## Features
+
+- Free AI chat workspace
+- Fast streaming responses
+- Multiple AI models
+- Web search
+- Canvas editor
+- Projects
+- Memory
+- Cloud sync
+
+## Links
+
+- [Adlix AI app](https://adlix.adeengamers946.workers.dev/)
+- [Sitemap](https://adlix.adeengamers946.workers.dev/sitemap.xml)
