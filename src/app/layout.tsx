@@ -25,7 +25,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Adlix",
+  metadataBase: new URL("https://adlix.adeengamers946.workers.dev"),
+  title: "Adlix AI — Free AI Chat Workspace",
+  alternates: { canonical: "https://adlix.adeengamers946.workers.dev/" },
   manifest: "/manifest.json",
   icons: {
     icon: [
@@ -36,15 +38,22 @@ export const metadata: Metadata = {
     apple: [{ url: "/apple-touch-icon.png" }],
   },
   description:
-    "Cross-platform AI chat workspace with multi-provider routing, Tavily web search, Canvas editor, projects, memory, and Supabase sync.",
+    "Adlix AI is a free AI chat workspace with fast streaming, multiple AI models, web search, canvas, projects, memory, and cloud sync.",
   openGraph: {
-    title: "Adlix",
+    title: "Adlix AI — Free AI Chat Workspace",
+    url: "https://adlix.adeengamers946.workers.dev/",
+    siteName: "Adlix AI",
+    images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "Adlix AI" }],
     description:
-      "Cross-platform AI chat workspace with multi-provider routing, Tavily web search, Canvas editor, projects, memory, and Supabase sync.",
+      "Adlix AI is a free AI chat workspace with fast streaming, multiple AI models, web search, canvas, projects, memory, and cloud sync.",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
+    title: "Adlix AI — Free AI Chat Workspace",
+    description:
+      "Adlix AI is a free AI chat workspace with fast streaming, multiple AI models, web search, canvas, projects, memory, and cloud sync.",
+    images: ["/og-image.png"],
   },
 };
 
@@ -68,6 +77,19 @@ export default function RootLayout({
     >
       <body className="min-h-screen bg-[var(--background)] text-[var(--foreground)] antialiased selection:bg-[#10a37f]/30">
         <Script src="/extension-guard.js" strategy="beforeInteractive" />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify({
+              "@context": "https://schema.org",
+              "@type": "WebApplication",
+              name: "Adlix AI",
+              url: "https://adlix.adeengamers946.workers.dev/",
+              applicationCategory: "ChatApplication",
+              offers: { "@type": "Offer", price: "0" },
+            }),
+          }}
+        />
         {children}
       </body>
     </html>
