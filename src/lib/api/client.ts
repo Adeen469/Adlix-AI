@@ -174,7 +174,10 @@ export async function createShareSnapshot(
     },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error("Failed to create share link");
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new Error(data?.message || "Failed to create share link");
+  }
   return res.json();
 }
 

@@ -511,7 +511,9 @@ export default {
         }),
       });
       if (!insertRes.ok) {
-        return new Response(JSON.stringify({ code: "SHARE_FAILED", message: "Could not create share link. Make sure the chat is saved to your account first." }), {
+        const detail = (await insertRes.text().catch(() => "")).slice(0, 300);
+        console.warn("[adlix] share insert failed", insertRes.status, detail);
+        return new Response(JSON.stringify({ code: "SHARE_FAILED", message: `Could not create share link (db ${insertRes.status}).` }), {
           status: 502, headers: { ...cors, "Content-Type": "application/json" },
         });
       }
