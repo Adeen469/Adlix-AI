@@ -451,6 +451,85 @@ export default {
       return new Response(payload, { headers: { ...cors, "Content-Type": "application/json" } });
     }
 
+    // POST /api/v1/share (create a read-only share link for a chat)
+    if (request.method === "POST" && url.pathname === "/api/v1/share") {
+      if (!userId) {
+        return new Response(JSON.stringify({ code: "SIGN_IN_REQUIRED", message: "Sign in to share a chat." }), {
+          status: 401, headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        conversationId?: string;
+        title?: string;
+        messages?: Array<{ role: string; content: string }>;
+      };
+      const conversationId = String(body.conversationId || "");
+      const messages = Array.isArray(body.messages) ? body.messages.slice(0, 200) : [];
+      if (!/^[0-9a-f-]{36}$/i.test(conversationId) || messages.length === 0) {
+        return new Response(JSON.stringify({ code: "BAD_SHARE", message: "Nothing to share." }), {
+          status: 400, headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+      const tokenBytes = new Uint8Array(24);
+      crypto.getRandomValues(tokenBytes);
+      const token = Array.from(tokenBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      const tokenHash = await sha256Hex(token);
+      const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || "";
+      const insertRes = await fetch(`${env.SUPABASE_URL}/rest/v1/shared_chats`, {
+        method: "POST",
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          "Content-Type": "application/json",
+          Prefer: "return=representation",
+        },
+        body: JSON.stringify({
+          token_hash: tokenHash,
+          conversation_id: conversationId,
+          user_id: userId,
+          title: String(body.title || "Shared chat").slice(0, 200),
+          snapshot_messages: messages,
+          is_active: true,
+        }),
+      });
+      if (!insertRes.ok) {
+        return new Response(JSON.stringify({ code: "SHARE_FAILED", message: "Could not create share link. Make sure the chat is saved to your account first." }), {
+          status: 502, headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+      const rows = (await insertRes.json()) as Array<{ id: string; created_at: string }>;
+      return new Response(
+        JSON.stringify({ id: rows[0]?.id, token, createdAt: rows[0]?.created_at }),
+        { headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
+      );
+    }
+
+    // DELETE /api/v1/share/:id (revoke own share link)
+    if (request.method === "DELETE" && url.pathname.startsWith("/api/v1/share/")) {
+      if (!userId) {
+        return new Response(JSON.stringify({ code: "SIGN_IN_REQUIRED" }), {
+          status: 401, headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
+      const shareId = url.pathname.replace("/api/v1/share/", "");
+      const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || "";
+      await fetch(
+        `${env.SUPABASE_URL}/rest/v1/shared_chats?id=eq.${encodeURIComponent(shareId)}&user_id=eq.${userId}`,
+        {
+          method: "PATCH",
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ is_active: false }),
+        }
+      );
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { ...cors, "Content-Type": "application/json" },
+      });
+    }
+
     // GET /api/v1/share/:token (Safe projection via hashed token)
     if (request.method === "GET" && url.pathname.startsWith("/api/v1/share/")) {
       const token = url.pathname.replace("/api/v1/share/", "");
