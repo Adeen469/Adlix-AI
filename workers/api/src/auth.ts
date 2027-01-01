@@ -9,6 +9,8 @@ export interface AuthEnv {
   AUTH_PEPPER?: string; // Worker secret, never in code/Git
   GMAIL_USER?: string; // Gmail address that sends activation/OTP mail
   GMAIL_APP_PASSWORD?: string; // Worker secret, Google App Password
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string; // Worker secret
   APP_URL?: string; // https://adlix.adeengamers946.workers.dev
 }
 
@@ -276,6 +278,87 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
   if (!path.startsWith("/api/v1/auth/")) return null;
   const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
   const appUrl = (env.APP_URL || "https://adlix.adeengamers946.workers.dev").replace(/\/$/, "");
+
+
+  // Continue with Google (direct OAuth, no Supabase in between)
+  if (request.method === "GET" && path === "/api/v1/auth/google") {
+    if (!env.GOOGLE_CLIENT_ID) return json({ error: "Google login is not configured." }, 501);
+    const state = randomToken(24);
+    const params = new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      redirect_uri: `${appUrl}/api/v1/auth/google/callback`,
+      response_type: "code",
+      scope: "openid email profile",
+      state,
+      prompt: "select_account",
+    });
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `https://accounts.google.com/o/oauth2/v2/auth?${params}`,
+        "Set-Cookie": cookie("adlix_oauth_state", state, 600),
+      },
+    });
+  }
+
+  if (request.method === "GET" && path === "/api/v1/auth/google/callback") {
+    const code = url.searchParams.get("code") || "";
+    const state = url.searchParams.get("state") || "";
+    const savedState = readCookie(request, "adlix_oauth_state") || "";
+    if (!code || !state || !timingSafeEqual(state, savedState)) {
+      return Response.redirect(`${appUrl}/?auth_error=google`, 302);
+    }
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: env.GOOGLE_CLIENT_ID || "",
+        client_secret: env.GOOGLE_CLIENT_SECRET || "",
+        redirect_uri: `${appUrl}/api/v1/auth/google/callback`,
+        grant_type: "authorization_code",
+      }),
+    });
+    if (!tokenRes.ok) return Response.redirect(`${appUrl}/?auth_error=google`, 302);
+    const tokens = (await tokenRes.json()) as { access_token?: string };
+    const profileRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: { Authorization: `Bearer ${tokens.access_token}` },
+    });
+    if (!profileRes.ok) return Response.redirect(`${appUrl}/?auth_error=google`, 302);
+    const profile = (await profileRes.json()) as { email?: string; email_verified?: boolean; name?: string };
+    const email = normalizeEmail(profile.email || "");
+    if (!email || profile.email_verified === false) {
+      return Response.redirect(`${appUrl}/?auth_error=google`, 302);
+    }
+    let user = await findUser(env, email);
+    if (!user) {
+      const [created] = await db(env, "adlix_users", {
+        method: "POST",
+        body: JSON.stringify({
+          email,
+          password_hash: await hashPassword(randomToken(32), env.AUTH_PEPPER || ""),
+          display_name: profile.name || email.split("@")[0],
+          status: "active",
+          role: "user",
+        }),
+      });
+      user = created;
+    } else if (user.status === "pending") {
+      await db(env, `adlix_users?id=eq.${user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "active" }),
+      });
+    }
+    if (user.status === "disabled") return Response.redirect(`${appUrl}/?auth_error=restricted`, 302);
+    const session = await createSession(env, user.id);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `${appUrl}/`,
+        "Set-Cookie": cookie("adlix_session", session, SESSION_DAYS * 86400),
+      },
+    });
+  }
 
   // Register
   if (request.method === "POST" && path === "/api/v1/auth/register") {

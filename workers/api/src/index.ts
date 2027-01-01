@@ -24,6 +24,8 @@ export interface Env {
   AUTH_PEPPER?: string;
   GMAIL_USER?: string;
   GMAIL_APP_PASSWORD?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
   APP_URL?: string;
 }
 
