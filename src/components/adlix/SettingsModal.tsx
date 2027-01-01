@@ -4,6 +4,8 @@ import React, { useRef, useState } from "react";
 import {
   Archive,
   AudioLines,
+  HardDrive,
+  Palette,
   Bell,
   Brain,
   Database,
@@ -66,6 +68,7 @@ interface SettingsModalProps {
 // Tab order and names follow ChatGPT's settings, mapped to Adlix features.
 const TABS = [
   { id: "general", label: "General", icon: Monitor },
+  { id: "appearance", label: "Appearance", icon: Palette },
   { id: "profile", label: "Account", icon: UserIcon },
   { id: "security", label: "Security", icon: Shield },
   { id: "memory", label: "Personalization", icon: Brain },
@@ -74,6 +77,7 @@ const TABS = [
   { id: "notifications", label: "Notifications", icon: Bell },
   { id: "speech", label: "Speech", icon: AudioLines },
   { id: "archived", label: "Archived chats", icon: Archive },
+  { id: "storage", label: "Storage", icon: HardDrive },
   { id: "data", label: "Data controls", icon: Database },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
 ];
@@ -128,6 +132,10 @@ export function SettingsModal({
   const [securityMsg, setSecurityMsg] = useState("");
   const [securityBusy, setSecurityBusy] = useState(false);
 
+  const [nameDraft, setNameDraft] = useState("");
+  const [accountMsg, setAccountMsg] = useState("");
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [storage, setStorage] = useState<{ chats: number; messages: number; memories: number; folders: number; canvas: number } | null>(null);
   const [signinAlerts, setSigninAlerts] = useState<boolean | null>(null);
   const [notifMsg, setNotifMsg] = useState("");
   const [voice, setVoice] = useState<string>(() => {
@@ -169,6 +177,46 @@ export function SettingsModal({
   const chooseVoice = (v: string) => {
     setVoice(v);
     try { window.localStorage.setItem("adlix-voice", v); } catch {}
+  };
+
+  React.useEffect(() => {
+    if (open && tab === "storage") {
+      fetch(`${apiBase()}/api/v1/auth/storage`, { credentials: "include" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => { if (data?.ok) setStorage(data); })
+        .catch(() => {});
+    }
+  }, [open, tab]);
+
+  const saveName = async () => {
+    setAccountMsg("");
+    try {
+      const res = await fetch(`${apiBase()}/api/v1/auth/name`, {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: nameDraft.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not save name.");
+      setProfile((prev) => (prev ? { ...prev, display_name: data.displayName } : prev));
+      setNameDraft("");
+      setAccountMsg("Name saved.");
+    } catch (e) { setAccountMsg(e instanceof Error ? e.message : "Could not save name."); }
+  };
+
+  const deleteAccount = async () => {
+    setAccountMsg("");
+    try {
+      const res = await fetch(`${apiBase()}/api/v1/auth/delete-account`, {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: deleteConfirm.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not delete account.");
+      onSignOut();
+      onClose();
+    } catch (e) { setAccountMsg(e instanceof Error ? e.message : "Could not delete account."); }
   };
 
   const toggleEmailOtp = async (enable: boolean) => {
@@ -409,6 +457,69 @@ export function SettingsModal({
             </div>
           )}
 
+          {tab === "profile" && (profile || userEmail) && (
+            <div className="space-y-5 border-t border-[var(--border)] pt-5">
+              <div>
+                <h3 className="font-display text-sm font-semibold">Details</h3>
+              </div>
+              <div className="divide-y divide-[var(--border)]">
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div>
+                    <div className="text-xs font-semibold">Name</div>
+                    <div className="text-[11px] text-[var(--muted-foreground)]">The name associated with your account</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      placeholder={profile?.display_name || "Your name"}
+                      className="w-40 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs outline-none focus:border-[#10a37f]"
+                    />
+                    <button type="button" onClick={saveName} disabled={!nameDraft.trim()}
+                      className="rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-50">
+                      Save
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div>
+                    <div className="text-xs font-semibold">Email</div>
+                    <div className="text-[11px] text-[var(--muted-foreground)]">The email address linked to your account</div>
+                  </div>
+                  <div className="text-xs text-[var(--muted-foreground)]">{profile?.email || userEmail}</div>
+                </div>
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div>
+                    <div className="text-xs font-semibold">Plan</div>
+                    <div className="text-[11px] text-[var(--muted-foreground)]">The plan for your current workspace</div>
+                  </div>
+                  <div className="text-xs text-[var(--muted-foreground)]">Free</div>
+                </div>
+              </div>
+              {accountMsg && <p className="text-xs text-[var(--muted-foreground)]">{accountMsg}</p>}
+              <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+                <div>
+                  <div className="text-xs font-semibold">Delete account</div>
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    Permanently delete your account and its data. Type DELETE to confirm.
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={deleteConfirm}
+                    onChange={(e) => setDeleteConfirm(e.target.value)}
+                    placeholder="DELETE"
+                    className="w-24 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs outline-none focus:border-rose-500"
+                  />
+                  <button type="button" onClick={deleteAccount} disabled={deleteConfirm.trim() !== "DELETE"}
+                    className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-50">
+                    Delete
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {tab === "security" && (
             <div className="space-y-5">
               <div>
@@ -526,7 +637,7 @@ export function SettingsModal({
             </div>
           )}
 
-          {tab === "general" && (
+          {tab === "appearance" && (
             <div className="space-y-5">
               <div>
                 <h3 className="font-display text-sm font-semibold">Theme</h3>
@@ -559,6 +670,11 @@ export function SettingsModal({
                 </div>
               </div>
 
+            </div>
+          )}
+
+          {tab === "general" && (
+            <div className="space-y-5">
               {userEmail && (
                 <div className="flex items-center justify-between border-t border-[var(--border)] pt-4">
                   <div>
@@ -984,6 +1100,35 @@ export function SettingsModal({
                 <p className="py-8 text-center text-xs text-[var(--muted-foreground)]">
                   No archived chats.
                 </p>
+              )}
+            </div>
+          )}
+
+          {tab === "storage" && (
+            <div className="space-y-5">
+              <div>
+                <h3 className="font-display text-sm font-semibold">Storage</h3>
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  What your account keeps in the cloud.
+                </p>
+              </div>
+              {storage ? (
+                <div className="divide-y divide-[var(--border)]">
+                  {[
+                    ["Chats", storage.chats],
+                    ["Messages", storage.messages],
+                    ["Memories", storage.memories],
+                    ["Folders", storage.folders],
+                    ["Canvas documents", storage.canvas],
+                  ].map(([label, count]) => (
+                    <div key={label as string} className="flex items-center justify-between py-3">
+                      <div className="text-xs font-semibold">{label}</div>
+                      <div className="text-xs text-[var(--muted-foreground)]">{count}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[var(--muted-foreground)]">Sign in to see your storage.</p>
               )}
             </div>
           )}

@@ -635,6 +635,45 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
   }
 
 
+  // Rename account (Settings > Account > Name)
+  if (request.method === "POST" && path === "/api/v1/auth/name") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const name = String(body.name || "").trim().slice(0, 80);
+    if (!name) return json({ error: "Name cannot be empty." }, 400);
+    await db(env, `adlix_users?id=eq.${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ display_name: name }),
+    });
+    return json({ ok: true, displayName: name });
+  }
+
+  // Storage usage (Settings > Storage): counts of the user's cloud data
+  if (request.method === "GET" && path === "/api/v1/auth/storage") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const count = async (table: string) => {
+      const rows = await db(env, `${table}?user_id=eq.${user.id}&select=id`);
+      return Array.isArray(rows) ? rows.length : 0;
+    };
+    const [chats, messages, memories, folders, canvas] = await Promise.all([
+      count("conversations"), count("messages"), count("memories"),
+      count("folders"), count("canvas_documents"),
+    ]);
+    return json({ ok: true, chats, messages, memories, folders, canvas });
+  }
+
+  // Delete account: removes the user and, by cascade, all their data.
+  if (request.method === "POST" && path === "/api/v1/auth/delete-account") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    if (String(body.confirm || "") !== "DELETE") {
+      return json({ error: "Type DELETE to confirm." }, 400);
+    }
+    await db(env, `adlix_users?id=eq.${user.id}`, { method: "DELETE" });
+    return json({ ok: true }, 200, { "Set-Cookie": cookie("adlix_session", "", 0) });
+  }
+
   // Avatar upload: client compresses to <=512px; server caps stored size.
   if (request.method === "POST" && path === "/api/v1/auth/avatar") {
     const user = await sessionUser(env, request);
