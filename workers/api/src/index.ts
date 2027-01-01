@@ -406,6 +406,7 @@ export default {
 
       const hasByok = Boolean(body.byok?.apiKey);
       let reservationId: string | undefined;
+      let guestQuota: { limit: number; used: number; remaining: number } | undefined;
 
       if (!hasByok) {
         if (userId) {
@@ -426,10 +427,22 @@ export default {
           const resRpc = (await supabaseRpc(env, "reserve_guest_message", {
             p_ip_hash: `\\x${ipHash}`,
             p_request_id: body.requestId,
-          })) as { allowed: boolean; reservationId?: string };
+          })) as { allowed: boolean; reservationId?: string; remaining?: number; limit?: number };
+          const limit = typeof resRpc.limit === "number" && resRpc.limit > 0 ? resRpc.limit : 5;
+          const remaining =
+            typeof resRpc.remaining === "number" && Number.isFinite(resRpc.remaining)
+              ? Math.max(0, Math.min(limit, resRpc.remaining))
+              : resRpc.allowed
+                ? Math.max(0, limit - 1)
+                : 0;
+          guestQuota = { limit, used: limit - remaining, remaining };
           if (!resRpc.allowed) {
             return new Response(
-              JSON.stringify({ code: "GUEST_DAILY_LIMIT_REACHED", message: "Guest 5 messages/day limit reached." }),
+              JSON.stringify({
+                code: "GUEST_DAILY_LIMIT_REACHED",
+                message: "Guest 5 messages/day limit reached.",
+                quota: { ...guestQuota, reserved: 0, unit: "messages" },
+              }),
               { status: 429, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } }
             );
           }
@@ -447,6 +460,9 @@ export default {
       (async () => {
         try {
           await writeEvent("message.started", { requestId: body.requestId });
+          if (guestQuota) {
+            await writeEvent("usage.updated", { ...guestQuota, reserved: 0, unit: "messages" });
+          }
           const groqKey = body.byok?.provider === "groq" ? body.byok.apiKey : env.GROQ_API_KEY;
           const openRouterKey = body.byok?.provider === "openrouter" ? body.byok.apiKey : env.OPENROUTER_API_KEY;
 
