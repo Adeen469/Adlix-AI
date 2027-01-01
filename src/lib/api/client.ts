@@ -69,7 +69,12 @@ export async function streamChat(
   });
 
   if (!res.ok) {
-    const errJson = (await res.json().catch(() => ({}))) as { code?: string; message?: string };
+    const errJson = (await res.json().catch(() => ({}))) as {
+      code?: string;
+      message?: string;
+      quota?: UsageSummary["quota"];
+    };
+    if (errJson.quota) callbacks.onUsageUpdated?.(errJson.quota);
     callbacks.onError?.({
       code: errJson.code || "INTERNAL_ERROR",
       message: errJson.message || `Request failed (${res.status})`,
