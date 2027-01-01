@@ -586,12 +586,31 @@ export default {
       }
 
       const hasByok = Boolean(body.byok?.apiKey);
+      let maxOutputTokens = 4000;
       let reservationId: string | undefined;
       let guestQuota: { limit: number; used: number; remaining: number } | undefined;
 
       if (!hasByok) {
         if (userId) {
-          const est = Math.max(32, Math.ceil(JSON.stringify(body.messages).length / 4)) + 1500;
+          const inputEst =
+            Math.max(32, Math.ceil(JSON.stringify(body.messages).length / 4)) +
+            Math.ceil((body.systemPrompt?.length || 0) / 4);
+          // Let the user spend their last tokens: reserve only what is
+          // actually left and cap the reply to fit, instead of demanding
+          // input + 1500 up front and refusing with tokens still left.
+          let est = inputEst + 1500;
+          try {
+            const summary = (await supabaseRpc(env, "get_usage_summary", {
+              p_user_id: userId,
+            })) as { remaining?: number };
+            if (typeof summary?.remaining === "number") {
+              est = Math.min(est, Math.max(1, summary.remaining));
+              maxOutputTokens = Math.max(
+                256,
+                Math.min(4000, summary.remaining - inputEst)
+              );
+            }
+          } catch {}
           const resRpc = (await supabaseRpc(env, "reserve_user_quota", {
             p_user_id: userId,
             p_request_id: body.requestId,
@@ -676,7 +695,7 @@ export default {
                   ...(body.systemPrompt ? [{ role: "system", content: body.systemPrompt }] : []),
                   ...body.messages,
                 ],
-                max_tokens: 4000,
+                max_tokens: maxOutputTokens,
                 stream: true,
                 ...(model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}),
               }),
