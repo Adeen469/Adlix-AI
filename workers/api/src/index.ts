@@ -381,6 +381,75 @@ export default {
       });
     }
 
+
+    // POST /api/v1/memory/learn — Adlix learns durable facts and
+    // behaviour preferences from the user's own message, so future
+    // answers adapt to them. Sensitive data is never stored.
+    if (request.method === "POST" && url.pathname === "/api/v1/memory/learn") {
+      if (!userId) return json({ ok: false }, 401, cors);
+      const learnBody = (await request.json().catch(() => ({}))) as any;
+      const text = String(learnBody.text || "").slice(0, 2000).trim();
+      if (text.length < 12 || !env.GROQ_API_KEY) return json({ ok: true, learned: [] }, 200, cors);
+      try {
+        const ai = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${env.GROQ_API_KEY}`,
+          },
+          body: JSON.stringify({
+            model: "openai/gpt-oss-20b",
+            max_tokens: 300,
+            reasoning_effort: "low",
+            messages: [
+              {
+                role: "system",
+                content:
+                  'Extract durable facts about the user and their behaviour preferences (language, answer length/style, interests, studies, work, goals) from their message. Return ONLY a JSON array of short strings, max 3. Empty array if nothing durable. NEVER include passwords, API keys, OTPs, bank/card numbers, addresses, phone numbers, or health details.',
+              },
+              { role: "user", content: text },
+            ],
+          }),
+        });
+        if (!ai.ok) return json({ ok: true, learned: [] }, 200, cors);
+        const data = (await ai.json()) as any;
+        const raw = String(data?.choices?.[0]?.message?.content || "[]");
+        const match = raw.match(/\[[\s\S]*\]/);
+        const facts: string[] = match
+          ? (JSON.parse(match[0]) as unknown[])
+              .filter((f): f is string => typeof f === "string")
+              .map((f) => f.trim().slice(0, 240))
+              .filter(Boolean)
+              .slice(0, 3)
+          : [];
+        if (facts.length === 0) return json({ ok: true, learned: [] }, 200, cors);
+        const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || "";
+        const existingRes = await fetch(
+          `${env.SUPABASE_URL}/rest/v1/memories?user_id=eq.${userId}&select=content&order=created_at.desc&limit=50`,
+          { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
+        );
+        const existing: string[] = existingRes.ok
+          ? ((await existingRes.json()) as any[]).map((r) => String(r.content).toLowerCase())
+          : [];
+        const fresh = facts.filter((f) => !existing.includes(f.toLowerCase()));
+        if (fresh.length > 0) {
+          await fetch(`${env.SUPABASE_URL}/rest/v1/memories`, {
+            method: "POST",
+            headers: {
+              apikey: serviceKey,
+              Authorization: `Bearer ${serviceKey}`,
+              "Content-Type": "application/json",
+              Prefer: "return=minimal",
+            },
+            body: JSON.stringify(fresh.map((content) => ({ user_id: userId, content }))),
+          });
+        }
+        return json({ ok: true, learned: fresh }, 200, cors);
+      } catch {
+        return json({ ok: true, learned: [] }, 200, cors);
+      }
+    }
+
     // POST /api/v1/search (Tavily Basic Search + KV Query Cache)
     if (request.method === "POST" && url.pathname === "/api/v1/search") {
       if (!env.TAVILY_API_KEY) {

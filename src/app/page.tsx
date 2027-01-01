@@ -1228,6 +1228,33 @@ export default function AdlixWorkspacePage() {
         syncConversationToSupabase(resolvedConvForSync, toSync);
       }
 
+      // Adlix learns from the user's data and behaviour (signed-in,
+      // memory on, not temporary chat). Fire and forget.
+      if (!temporaryChat && userId && preferences.memoryEnabled && trimmed) {
+        const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+        void fetch(`${apiBase}/api/v1/memory/learn`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: trimmed }),
+        })
+          .then((r) => r.json().catch(() => null))
+          .then((data) => {
+            const learned: string[] = Array.isArray(data?.learned) ? data.learned : [];
+            if (learned.length > 0) {
+              setMemories((prev) => [
+                ...learned.map((content) => ({
+                  id: crypto.randomUUID(),
+                  content,
+                  createdAt: new Date().toISOString(),
+                })),
+                ...prev,
+              ]);
+            }
+          })
+          .catch(() => {});
+      }
+
       refreshServerTelemetry();
     },
     [
