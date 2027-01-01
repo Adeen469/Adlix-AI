@@ -751,7 +751,86 @@ export default {
             }
           };
 
-          if (groqKey && (modelId === "auto" || usedModel.includes("gpt-oss") || usedModel.includes("qwen"))) {
+          if (hasByok && body.byok) {
+            // BYOK: use only the user's own provider/key/model.
+            const byok = body.byok;
+            usedProvider = byok.provider;
+            const autoModel = looksComplex ? "openai/gpt-oss-120b" : "openai/gpt-oss-20b";
+            let endpoint = "";
+            if (byok.provider === "groq") {
+              endpoint = "https://api.groq.com/openai/v1/chat/completions";
+              usedModel =
+                byok.modelId ||
+                (usedModel.includes("gpt-oss") || usedModel.includes("qwen")
+                  ? usedModel
+                  : autoModel);
+            } else if (byok.provider === "openrouter") {
+              endpoint = "https://openrouter.ai/api/v1/chat/completions";
+              usedModel =
+                byok.modelId ||
+                (usedModel.includes("/") && !usedModel.includes("gpt-oss")
+                  ? usedModel
+                  : "openrouter/free");
+            } else if (byok.provider === "gemini") {
+              endpoint =
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+              usedModel =
+                byok.modelId ||
+                (usedModel.startsWith("gemini") ? usedModel : "gemini-3.5-flash-lite");
+            } else if (byok.provider === "custom") {
+              const base = String(byok.baseUrl || "").replace(/\/+$/, "");
+              let host = "";
+              try {
+                const u = new URL(base);
+                host = u.hostname;
+                if (u.protocol !== "https:") throw new Error("not https");
+              } catch {
+                throw new Error("Custom BYOK base URL must be a valid https:// URL.");
+              }
+              if (
+                host === "localhost" ||
+                host.endsWith(".local") ||
+                /^\d+\.\d+\.\d+\.\d+$/.test(host)
+              ) {
+                throw new Error("Custom BYOK base URL cannot point to a private address.");
+              }
+              if (!byok.modelId) {
+                throw new Error("Custom BYOK needs a Model ID in Settings > API Keys.");
+              }
+              endpoint = base.endsWith("/chat/completions")
+                ? base
+                : `${base}/chat/completions`;
+              usedModel = byok.modelId;
+            } else {
+              throw new Error(`Unknown BYOK provider: ${byok.provider}`);
+            }
+            try {
+              await tryOpenAIStream(endpoint, byok.apiKey, usedModel);
+            } catch (e) {
+              const m = e instanceof Error ? e.message : "";
+              const status = m.startsWith("HTTP_") ? m.slice(5) : "";
+              if (status === "401" || status === "403") {
+                throw new Error(
+                  `Your ${byok.provider} API key was rejected (HTTP ${status}). Check the key in Settings > API Keys.`
+                );
+              }
+              if (status === "404") {
+                throw new Error(
+                  `Model "${usedModel}" was not found on ${byok.provider} (HTTP 404). Check the Model ID.`
+                );
+              }
+              if (status === "429") {
+                throw new Error(
+                  `Your ${byok.provider} key hit its rate limit (HTTP 429). Try again in a bit.`
+                );
+              }
+              throw new Error(
+                status
+                  ? `Your ${byok.provider} provider returned HTTP ${status}.`
+                  : `Could not reach your ${byok.provider} provider.`
+              );
+            }
+          } else if (groqKey && (modelId === "auto" || usedModel.includes("gpt-oss") || usedModel.includes("qwen"))) {
             try {
               await tryOpenAIStream("https://api.groq.com/openai/v1/chat/completions", groqKey, usedModel);
             } catch {
