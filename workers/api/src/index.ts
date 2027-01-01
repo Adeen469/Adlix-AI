@@ -475,6 +475,24 @@ export default {
       const token = Array.from(tokenBytes, (b) => b.toString(16).padStart(2, "0")).join("");
       const tokenHash = await sha256Hex(token);
       const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || "";
+      // The chat may only exist locally (e.g. a fresh branch) and not be
+      // synced yet; shared_chats has an FK to conversations, so make sure
+      // the row exists first. ignore-duplicates never steals another
+      // user's conversation: the composite FK then rejects the share.
+      await fetch(`${env.SUPABASE_URL}/rest/v1/conversations`, {
+        method: "POST",
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          "Content-Type": "application/json",
+          Prefer: "resolution=ignore-duplicates",
+        },
+        body: JSON.stringify({
+          id: conversationId,
+          user_id: userId,
+          title: String(body.title || "Shared chat").slice(0, 300),
+        }),
+      }).catch(() => null);
       const insertRes = await fetch(`${env.SUPABASE_URL}/rest/v1/shared_chats`, {
         method: "POST",
         headers: {

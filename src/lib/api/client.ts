@@ -167,6 +167,7 @@ export async function createShareSnapshot(
 ): Promise<{ id: string; token: string; createdAt: string }> {
   const res = await fetch(`${getApiBaseUrl()}/api/v1/share`, {
     method: "POST",
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
@@ -180,6 +181,7 @@ export async function createShareSnapshot(
 export async function revokeShareSnapshot(shareId: string, accessToken?: string): Promise<void> {
   const res = await fetch(`${getApiBaseUrl()}/api/v1/share/${encodeURIComponent(shareId)}`, {
     method: "DELETE",
+    credentials: "include",
     headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
   });
   if (!res.ok) throw new Error("Failed to revoke share link");
