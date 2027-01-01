@@ -110,6 +110,22 @@ function hasStoredSupabaseSessionHint(syncedUserId: string | null): boolean {
   return false;
 }
 
+
+function deriveProfileFromUser(user: User): { email: string; displayName: string; avatarUrl: string | null } {
+  const meta = (user.user_metadata || {}) as Record<string, unknown>;
+  const email = user.email || "";
+  const displayName =
+    (typeof meta.full_name === "string" && meta.full_name) ||
+    (typeof meta.name === "string" && meta.name) ||
+    email.split("@")[0] ||
+    "Adlix user";
+  const avatarUrl =
+    (typeof meta.avatar_url === "string" && meta.avatar_url) ||
+    (typeof meta.picture === "string" && meta.picture) ||
+    null;
+  return { email, displayName, avatarUrl };
+}
+
 export default function AdlixWorkspacePage() {
   const [hydrated, setHydrated] = useState(false);
   const [hasInitialLoadFinished, setHasInitialLoadFinished] = useState(false);
