@@ -308,7 +308,7 @@ export function SettingsModal({
           {tab === "profile" && (
             <div className="space-y-5">
               <div>
-                <h3 className="font-display text-sm font-semibold">Profile</h3>
+                <h3 className="font-display text-sm font-semibold">Account</h3>
                 <p className="text-xs text-[var(--muted-foreground)]">
                   Your photo and account details.
                 </p>
@@ -521,27 +521,6 @@ export function SettingsModal({
                 </div>
               </div>
 
-              <div>
-                <label className="block font-display text-sm font-semibold">
-                  Custom Instructions
-                </label>
-                <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-                  Applied to every non-temporary conversation.
-                </p>
-                <textarea
-                  rows={4}
-                  value={preferences.customInstructions}
-                  onChange={(e) =>
-                    onUpdatePreferences({
-                      ...preferences,
-                      customInstructions: e.target.value,
-                    })
-                  }
-                  placeholder="e.g., Be concise, use TypeScript examples, and explain trade-offs clearly."
-                  className="mt-2 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs text-[var(--foreground)] outline-none focus:border-[#10a37f]"
-                />
-              </div>
-
               {userEmail && (
                 <div className="flex items-center justify-between border-t border-[var(--border)] pt-4">
                   <div>
@@ -565,9 +544,30 @@ export function SettingsModal({
 
           {tab === "memory" && (
             <div className="space-y-4">
+              <div>
+                <label className="block font-display text-sm font-semibold">
+                  Custom Instructions
+                </label>
+                <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                  Applied to every non-temporary conversation.
+                </p>
+                <textarea
+                  rows={4}
+                  value={preferences.customInstructions}
+                  onChange={(e) =>
+                    onUpdatePreferences({
+                      ...preferences,
+                      customInstructions: e.target.value,
+                    })
+                  }
+                  placeholder="e.g., Be concise, use TypeScript examples, and explain trade-offs clearly."
+                  className="mt-2 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-xs text-[var(--foreground)] outline-none focus:border-[#10a37f]"
+                />
+              </div>
+
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="font-display text-sm font-semibold">Cross-Chat Memory</h3>
+                  <h3 className="font-display text-sm font-semibold">Memory</h3>
                   <p className="text-xs text-[var(--muted-foreground)]">
                     Remember preferences across non-temporary chats.
                   </p>
@@ -759,7 +759,7 @@ export function SettingsModal({
           {tab === "usage" && (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="font-display text-sm font-semibold">Server-Enforced Quota</h3>
+                <h3 className="font-display text-sm font-semibold">Usage</h3>
                 <button
                   type="button"
                   onClick={onRefreshUsage}
@@ -978,7 +978,7 @@ export function SettingsModal({
           {tab === "shortcuts" && (
             <div className="space-y-5">
               <div>
-                <h3 className="font-display text-sm font-semibold">Keyboard Shortcuts</h3>
+                <h3 className="font-display text-sm font-semibold">Keyboard shortcuts</h3>
                 <div className="mt-2 divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] text-xs">
                   {[
                     ["Search chats", "Ctrl/Cmd + K"],
