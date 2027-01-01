@@ -832,14 +832,22 @@ export default {
                 // Retry smaller, then walk other models: each Groq model
                 // has its own daily request limit, so a fresh model on
                 // the same key usually answers.
+                // Daily-limit 429: retrying the same model only burns
+                // more requests. Per-minute 429: smaller retry can pass.
+                const dailyLimit = /per day|RPD/i.test(m0);
                 const ladder =
                   byok.provider === "groq"
                     ? [
-                        usedModel,
+                        ...(dailyLimit ? [] : [usedModel]),
                         "openai/gpt-oss-20b",
                         "openai/gpt-oss-120b",
-                      ].filter((m, i, a) => a.indexOf(m) === i)
-                    : [usedModel];
+                      ].filter(
+                        (m, i, a) =>
+                          a.indexOf(m) === i && !(dailyLimit && m === usedModel)
+                      )
+                    : dailyLimit
+                      ? []
+                      : [usedModel];
                 for (const model of ladder) {
                   if (fullText) break;
                   try {
