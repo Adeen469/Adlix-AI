@@ -126,6 +126,45 @@ function deriveProfileFromUser(user: User): { email: string; displayName: string
   return { email, displayName, avatarUrl };
 }
 
+
+// Send only the parts of an attached file that match the latest question,
+// instead of the whole file on every message (a 32k-char PDF is ~8k tokens).
+function relevantExcerpt(text: string, query: string, maxChars = 6000): string {
+  if (text.length <= maxChars) return text;
+  const terms = Array.from(
+    new Set(query.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 2))
+  );
+  const chunkSize = 1200;
+  const chunks: Array<{ index: number; text: string; score: number }> = [];
+  for (let i = 0; i < text.length; i += chunkSize) {
+    const chunk = text.slice(i, i + chunkSize);
+    const lower = chunk.toLowerCase();
+    let score = 0;
+    for (const term of terms) {
+      let at = lower.indexOf(term);
+      while (at !== -1) {
+        score += 1;
+        at = lower.indexOf(term, at + term.length);
+      }
+    }
+    chunks.push({ index: chunks.length, text: chunk, score });
+  }
+  const ranked = [...chunks].sort((a, b) => b.score - a.score || a.index - b.index);
+  if (!ranked[0] || ranked[0].score === 0) {
+    // No match (e.g. "store this"): the opening is enough for a summary.
+    return text.slice(0, 4000) + "\n[...file stored, ask a question to pull the relevant part...]";
+  }
+  const picked: typeof chunks = [];
+  let total = 0;
+  for (const chunk of ranked) {
+    if (chunk.score === 0 || total + chunk.text.length > maxChars) continue;
+    picked.push(chunk);
+    total += chunk.text.length;
+  }
+  picked.sort((a, b) => a.index - b.index);
+  return picked.map((c) => c.text).join("\n[...]\n");
+}
+
 export default function AdlixWorkspacePage() {
   const [hydrated, setHydrated] = useState(false);
   const [hasInitialLoadFinished, setHasInitialLoadFinished] = useState(false);
@@ -1051,7 +1090,10 @@ export default function AdlixWorkspacePage() {
                 .filter((a) => a.extractedText)
                 .map(
                   (a) =>
-                    `\n\n[Attached file: ${a.name}]\n${a.extractedText}`
+                    `\n\n[Attached file: ${a.name} — relevant excerpt]\n${relevantExcerpt(
+                      a.extractedText || "",
+                      [...historyForRequest].reverse().find((x) => x.role === "user")?.content || ""
+                    )}`
                 )
                 .join(""),
           })),
