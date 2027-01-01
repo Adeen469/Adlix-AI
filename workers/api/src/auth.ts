@@ -646,25 +646,30 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
           para(`It expires in ${OTP_MINUTES} minutes. Never share this code with anyone.`),
         ].join("")));
       }
-      if (hasPasskey && !user.totp_enabled && !user.email_otp_2fa) {
-        const { challenge, cookieValue } = await passkeyChallengeCookie(env, user.id);
-        return json({
-          ok: false, needs2fa: true, method: "passkey",
-          passkey: {
-            challenge,
-            rpId: new URL(appUrl).hostname,
-            timeout: 120000,
-            userVerification: "preferred",
-            allowCredentials: userPasskeys.map((p: any) => ({ type: "public-key", id: p.credential_id })),
-          },
-        }, 401, { "Set-Cookie": cookie("adlix_passkey", cookieValue, 300) });
-      }
-      return json({ ok: false, needs2fa: true, method: user.totp_enabled ? "totp" : "email_otp", hasPasskey }, 401);
+      const { challenge, cookieValue } = await passkeyChallengeCookie(env, user.id);
+      const methods = [
+        ...(hasPasskey ? ["passkey"] : []),
+        ...(user.totp_enabled ? ["totp"] : []),
+        ...(user.email_otp_2fa ? ["email_otp"] : []),
+        "email_fallback",
+      ];
+      return json({
+        ok: false, needs2fa: true,
+        method: hasPasskey ? "passkey" : user.totp_enabled ? "totp" : "email_otp",
+        methods,
+        passkey: hasPasskey ? {
+          challenge,
+          rpId: new URL(request.headers.get("Origin") || appUrl).hostname,
+          timeout: 60000,
+          userVerification: "preferred",
+          allowCredentials: userPasskeys.map((p: any) => ({ type: "public-key", id: p.credential_id })),
+        } : null,
+      }, 401, { "Set-Cookie": cookie("adlix_passkey", cookieValue, 300) });
     }
     if (needs2fa && body.code) {
-      const passed = user.totp_enabled
-        ? await verifyTotp(env, user, String(body.code))
-        : await verifyEmailOtp(env, user.id, String(body.code));
+      const passed =
+        (user.totp_enabled && (await verifyTotp(env, user, String(body.code)))) ||
+        (await verifyEmailOtp(env, user.id, String(body.code)));
       if (!passed) return json({ error: "Code is wrong or expired." }, 401);
     }
 
@@ -1079,7 +1084,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       ok: true,
       options: {
         challenge,
-        rp: { name: "Adlix", id: new URL(appUrl).hostname },
+        rp: { name: "Adlix", id: new URL(request.headers.get("Origin") || appUrl).hostname },
         user: { id: b64url(enc.encode(user.id)), name: user.email, displayName: user.display_name || user.email },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
         timeout: 120000,
@@ -1098,7 +1103,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       const attestation = cborDecode(b64urlDecode(String(body.attestationObject || ""))).value as Map<any, any>;
       const authData = attestation.get("authData") as Uint8Array;
       const clientData = b64urlDecode(String(body.clientDataJSON || ""));
-      if (!(await verifyClientData(clientData, "webauthn.create", pending.challenge, appUrl))) {
+      if (!(await verifyClientData(clientData, "webauthn.create", pending.challenge, request.headers.get("Origin") || appUrl))) {
         return json({ error: "Passkey could not be verified." }, 400);
       }
       const parsed = parseAuthData(authData);
@@ -1137,7 +1142,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       if (!cred) return json({ error: "Passkey not recognized." }, 401);
       const authData = b64urlDecode(String(body.authenticatorData || ""));
       const clientData = b64urlDecode(String(body.clientDataJSON || ""));
-      if (!(await verifyClientData(clientData, "webauthn.get", pending.challenge, appUrl))) {
+      if (!(await verifyClientData(clientData, "webauthn.get", pending.challenge, request.headers.get("Origin") || appUrl))) {
         return json({ error: "Passkey could not be verified." }, 401);
       }
       const parsed = parseAuthData(authData);
@@ -1184,7 +1189,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       ok: true, method,
       passkey: (passkeys?.length ?? 0) > 0 ? {
         challenge: pending.challenge,
-        rpId: new URL(appUrl).hostname,
+        rpId: new URL(request.headers.get("Origin") || appUrl).hostname,
         timeout: 120000,
         userVerification: "preferred",
         allowCredentials: passkeys.map((p: any) => ({ type: "public-key", id: p.credential_id })),
@@ -1197,9 +1202,9 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
     const rows = await db(env, `adlix_users?id=eq.${pending.userId}&select=*&limit=1`);
     const u = rows?.[0];
     if (!u) return json({ error: "Sign-in expired. Try again." }, 400);
-    const passed = u.totp_enabled
-      ? await verifyTotp(env, u, String(body.code || ""))
-      : await verifyEmailOtp(env, u.id, String(body.code || ""));
+    const passed =
+      (u.totp_enabled && (await verifyTotp(env, u, String(body.code || "")))) ||
+      (await verifyEmailOtp(env, u.id, String(body.code || "")));
     if (!passed) return json({ error: "Code is wrong or expired." }, 401);
     const session = await createSession(env, u.id);
     const headers = new Headers();
@@ -1207,6 +1212,31 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
     headers.append("Set-Cookie", cookie("adlix_passkey", "", 0));
     headers.set("Content-Type", "application/json");
     return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
+  }
+
+
+  // "Try another way": email a code during MFA (pending cookie required)
+  if (request.method === "POST" && path === "/api/v1/auth/mfa/send-email") {
+    const pending = await readPasskeyChallenge(env, request);
+    if (!pending) return json({ error: "Sign-in expired. Try again." }, 400);
+    const rows = await db(env, `adlix_users?id=eq.${pending.userId}&select=email,display_name&limit=1`);
+    const u = rows?.[0];
+    if (!u) return json({ error: "Sign-in expired. Try again." }, 400);
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    await db(env, "adlix_tokens", {
+      method: "POST",
+      body: JSON.stringify({
+        user_id: pending.userId, kind: "email_otp",
+        token_hash: await sha256Hex(code),
+        expires_at: new Date(Date.now() + OTP_MINUTES * 60_000).toISOString(),
+      }),
+    });
+    await sendMail(env, u.email, "Your Adlix login code", mailLayout(appUrl, "Your login code", [
+      para("Use this code to finish signing in to Adlix:"),
+      `<p style="margin:18px 0;text-align:center;"><span style="display:inline-block;background:#0b0f0e;color:#ffffff;font-size:30px;font-weight:700;letter-spacing:8px;padding:14px 24px;border-radius:12px;">${code}</span></p>`,
+      para(`It expires in ${OTP_MINUTES} minutes. Never share this code with anyone.`),
+    ].join(""))).catch(() => false);
+    return json({ ok: true });
   }
 
   // Password reset request (generic response, same-browser not required)

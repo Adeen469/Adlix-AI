@@ -547,28 +547,30 @@ export default function AdlixWorkspacePage() {
     }
   }, []);
 
-  // Own Adlix session (email/password + Google) — UI identity source
-  useEffect(() => {
-    let cancelled = false;
+  // Own Adlix session (email/password + Google) — UI identity source.
+  // Also called right after login so the real UI shows without a refresh.
+  const loadOwnSession = useCallback(async () => {
     const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
-    fetch(`${apiBase}/api/v1/auth/me`, { credentials: "include" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled) return;
-        setAuthChecked(true);
-        if (!data?.user) return;
-        setUserEmail(data.user.email || null);
-        setUserId(data.user.id || null);
-        setUserDisplayName(data.user.display_name || null);
-        setUserAvatarUrl(data.user.avatar || null);
-        setAuthInitialError("");
-        setAuthOpen(false);
-      })
-      .catch(() => { if (!cancelled) setAuthChecked(true); });
-    return () => {
-      cancelled = true;
-    };
+    try {
+      const res = await fetch(`${apiBase}/api/v1/auth/me`, { credentials: "include" });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      setAuthChecked(true);
+      if (!data?.user) return false;
+      setUserEmail(data.user.email || null);
+      setUserId(data.user.id || null);
+      setUserDisplayName(data.user.display_name || null);
+      setUserAvatarUrl(data.user.avatar || null);
+      setAuthInitialError("");
+      setAuthOpen(false);
+      return true;
+    } catch {
+      setAuthChecked(true);
+      return false;
+    }
   }, []);
+  useEffect(() => {
+    void loadOwnSession();
+  }, [loadOwnSession]);
 
   // Supabase Auth session listener & initial cloud hydration
   useEffect(() => {
@@ -2110,7 +2112,7 @@ export default function AdlixWorkspacePage() {
             window.history.replaceState({}, "", window.location.pathname);
           }
           notify("success", "Logged in successfully.");
-          refreshServerTelemetry();
+          void loadOwnSession().then(() => refreshServerTelemetry());
         }}
       />
 

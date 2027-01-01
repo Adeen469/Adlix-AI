@@ -44,6 +44,9 @@ export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalP
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [needs2fa, setNeeds2fa] = useState(false);
+  const [mfaMethods, setMfaMethods] = useState<string[]>([]);
+  const [passkeyOpts, setPasskeyOpts] = useState<any>(null);
+  const [passkeyWaiting, setPasskeyWaiting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError || "");
   const [notice, setNotice] = useState("");
@@ -64,7 +67,8 @@ export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalP
       new Uint8Array(buf).forEach((b) => (s += String.fromCharCode(b)));
       return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     };
-    setNotice("Confirm with your fingerprint, face or device PIN.");
+    setPasskeyWaiting(true);
+    setNotice("Waiting for your device... confirm with fingerprint, face or PIN.");
     const cred = (await navigator.credentials.get({
       publicKey: {
         ...opts,
@@ -101,18 +105,28 @@ export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalP
         await authPost("forgot", { email: identifier });
         setNotice("If this email has an account, a reset link was sent to it.");
       } else {
+        if (needs2fa && code) {
+          const { status, data } = await authPost("mfa/verify", { code });
+          if (status !== 200) throw new Error(data.error || "Code is wrong or expired.");
+          onSuccess();
+          onClose();
+          return;
+        }
         const { status, data } = await authPost("login", {
           email: identifier,
           password,
-          ...(needs2fa ? { code } : {}),
         });
         if (data.needs2fa) {
-          if (data.method === "passkey" && data.passkey) {
-            await verifyPasskey(data.passkey);
-            return;
-          }
           setNeeds2fa(true);
-          setNotice(data.method === "totp" ? "Enter the code from your authenticator app." : "We emailed you a 6-digit code.");
+          setMfaMethods(data.methods ?? [data.method]);
+          setPasskeyOpts(data.passkey ?? null);
+          setNotice(
+            data.method === "passkey"
+              ? "Use your passkey, or try another way below."
+              : data.method === "totp"
+                ? "Enter the code from your authenticator app."
+                : "We emailed you a 6-digit code."
+          );
           return;
         }
         if (status !== 200) throw new Error(data.error || "Login failed.");
@@ -176,9 +190,46 @@ export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalP
                 placeholder="6-digit code"
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                required
                 className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-center text-lg tracking-[0.4em] outline-none focus:border-emerald-400/60"
               />
+            )}
+
+            {needs2fa && mode === "login" && (
+              <div className="space-y-2">
+                {passkeyOpts && (
+                  <button
+                    type="button"
+                    disabled={busy || passkeyWaiting}
+                    onClick={async () => {
+                      setBusy(true); setError("");
+                      try { await verifyPasskey(passkeyOpts); }
+                      catch (err) {
+                        setError(err instanceof Error ? err.message : "Passkey failed. Try another way.");
+                      } finally { setBusy(false); setPasskeyWaiting(false); }
+                    }}
+                    className="w-full rounded-xl border border-white/15 bg-white/5 py-2.5 text-sm font-medium text-zinc-100 transition hover:bg-white/10 disabled:opacity-60"
+                  >
+                    {passkeyWaiting ? "Waiting for device..." : "Use passkey"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true); setError("");
+                    try {
+                      const { status, data } = await authPost("mfa/send-email", {});
+                      if (status !== 200) throw new Error(data.error || "Could not email a code.");
+                      setNotice("We emailed you a 6-digit code. Enter it above.");
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Could not email a code.");
+                    } finally { setBusy(false); }
+                  }}
+                  className="w-full text-center text-xs text-zinc-400 underline-offset-2 hover:text-zinc-100 hover:underline"
+                >
+                  Try another way: email me a code
+                </button>
+              </div>
             )}
 
             {error && (

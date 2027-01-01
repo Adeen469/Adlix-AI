@@ -265,7 +265,7 @@ export function SettingsModal({
         body: JSON.stringify({ code: totpCode.trim() }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Code is wrong.");
+      if (!res.ok) throw new Error(data.error || "Wrong code. Check the app and enter the current 6-digit code.");
       setTwoFa((prev) => ({ emailOtp: prev?.emailOtp || false, totp: true, passkeys: prev?.passkeys ?? 0 }));
       setTotpSetup(null); setTotpCode("");
       setSecurityMsg("Authenticator app 2FA is on.");
@@ -673,6 +673,9 @@ export function SettingsModal({
                             Confirm
                           </button>
                         </div>
+                        {securityMsg && (
+                          <p className="text-xs font-medium text-rose-500">{securityMsg}</p>
+                        )}
                       </div>
                     )}
 
