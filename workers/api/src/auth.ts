@@ -326,7 +326,7 @@ async function recordAbuse(env: AuthEnv, user: any, ipHash: string): Promise<voi
 // ---------- routes ----------
 export async function handleAuth(request: Request, env: AuthEnv, url: URL): Promise<Response | null> {
   const path = url.pathname;
-  if (!path.startsWith("/api/v1/auth/")) return null;
+  if (!path.startsWith("/api/v1/auth/") && !path.startsWith("/api/v1/workspace")) return null;
   const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
   const appUrl = (env.APP_URL || "https://adlix.adeengamers946.workers.dev").replace(/\/$/, "");
 
@@ -659,6 +659,120 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       body: JSON.stringify({ avatar_data: null }),
     });
     return json({ ok: true, avatar: user.avatar_url || null });
+  }
+
+  // Cloud workspace sync: chats/folders/memories follow the account,
+  // not the browser. Service-role writes, always scoped to the session user.
+  if (request.method === "GET" && path === "/api/v1/workspace") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const [conversations, messages, folders, memories, canvas] = await Promise.all([
+      db(env, `conversations?user_id=eq.${user.id}&select=id,title,folder_id,model_id,is_pinned,is_archived,last_message_at,created_at&order=last_message_at.desc`),
+      db(env, `messages?user_id=eq.${user.id}&select=id,conversation_id,parent_id,role,content,attachments,citations,provider_used,model_used,reaction,created_at&order=created_at.asc`),
+      db(env, `folders?user_id=eq.${user.id}&select=id,name,color,system_prompt,created_at&order=created_at.asc`),
+      db(env, `memories?user_id=eq.${user.id}&select=id,content,source_conversation_id,created_at&order=created_at.desc`),
+      db(env, `canvas_documents?user_id=eq.${user.id}&select=id,conversation_id,title,doc_type,language,content,version,versions,updated_at`),
+    ]);
+    return json({ ok: true, conversations, messages, folders, memories, canvas });
+  }
+  if (request.method === "POST" && path === "/api/v1/workspace/sync") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const upsert = (table: string, rows: any[]) =>
+      rows.length
+        ? db(env, `${table}?on_conflict=id`, {
+            method: "POST",
+            headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            body: JSON.stringify(rows),
+          })
+        : Promise.resolve(null);
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const folders = (Array.isArray(body.folders) ? body.folders : [])
+      .filter((f: any) => uuid.test(f?.id))
+      .map((f: any) => ({
+        id: f.id, user_id: user.id, name: String(f.name || "Folder").slice(0, 200),
+        color: String(f.color || "#10A37F").slice(0, 32),
+        system_prompt: String(f.systemPrompt || "").slice(0, 4000),
+        created_at: f.createdAt || new Date().toISOString(),
+      }));
+    const conversations = (Array.isArray(body.conversations) ? body.conversations : [])
+      .filter((c: any) => uuid.test(c?.id))
+      .map((c: any) => ({
+        id: c.id, user_id: user.id,
+        folder_id: uuid.test(c.folderId || "") ? c.folderId : null,
+        title: String(c.title || "New chat").slice(0, 300),
+        model_id: String(c.modelId || "auto").slice(0, 100),
+        is_pinned: Boolean(c.isPinned), is_archived: Boolean(c.isArchived),
+        last_message_at: c.lastMessageAt || new Date().toISOString(),
+        created_at: c.createdAt || new Date().toISOString(),
+      }));
+    const convIds = new Set(conversations.map((c: any) => c.id));
+    const messages = (Array.isArray(body.messages) ? body.messages : [])
+      .filter((m: any) => uuid.test(m?.id) && convIds.has(m.conversationId))
+      .map((m: any) => ({
+        id: m.id, conversation_id: m.conversationId, user_id: user.id,
+        parent_id: uuid.test(m.parentId || "") ? m.parentId : null,
+        role: ["user", "assistant", "system"].includes(m.role) ? m.role : "user",
+        content: String(m.content || "").slice(0, 200_000),
+        attachments: Array.isArray(m.attachments) ? m.attachments : [],
+        citations: Array.isArray(m.sources) ? m.sources : [],
+        provider_used: m.providerUsed || null, model_used: m.modelUsed || null,
+        reaction: ["like", "dislike"].includes(m.reaction) ? m.reaction : null,
+        created_at: m.createdAt || new Date().toISOString(),
+      }));
+    const canvas = (Array.isArray(body.canvas) ? body.canvas : [])
+      .filter((d: any) => uuid.test(d?.id) && convIds.has(d.conversationId))
+      .map((d: any) => ({
+        id: d.id, conversation_id: d.conversationId, user_id: user.id,
+        title: String(d.title || "Canvas").slice(0, 300),
+        doc_type: d.docType === "code" ? "code" : "markdown",
+        language: String(d.language || "markdown").slice(0, 50),
+        content: String(d.content || "").slice(0, 500_000),
+        version: Number(d.version) || 1,
+        versions: Array.isArray(d.versions) ? d.versions : [],
+        updated_at: d.updatedAt || new Date().toISOString(),
+      }));
+    const memories = (Array.isArray(body.memories) ? body.memories : [])
+      .filter((m: any) => uuid.test(m?.id))
+      .map((m: any) => ({
+        id: m.id, user_id: user.id,
+        content: String(m.content || "").slice(0, 4000),
+        source_conversation_id: uuid.test(m.sourceConversationId || "") ? m.sourceConversationId : null,
+        created_at: m.createdAt || new Date().toISOString(),
+      }));
+    await upsert("folders", folders);
+    await upsert("conversations", conversations);
+    // parents before children for the branching FK
+    const byId = new Map(messages.map((m: any) => [m.id, m]));
+    const ordered: any[] = [];
+    const seen = new Set<string>();
+    const visit = (m: any) => {
+      if (seen.has(m.id)) return;
+      seen.add(m.id);
+      if (m.parent_id && byId.has(m.parent_id)) visit(byId.get(m.parent_id));
+      ordered.push(m);
+    };
+    messages.forEach(visit);
+    await upsert("messages", ordered);
+    await upsert("canvas_documents", canvas);
+    await upsert("memories", memories);
+    return json({ ok: true });
+  }
+  if (request.method === "POST" && path === "/api/v1/workspace/delete") {
+    const user = await sessionUser(env, request);
+    if (!user) return json({ error: "Please sign in first." }, 401);
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const ids = (list: any) => (Array.isArray(list) ? list.filter((v: any) => uuid.test(v)) : []);
+    for (const [table, list] of [
+      ["conversations", ids(body.conversationIds)],
+      ["folders", ids(body.folderIds)],
+      ["memories", ids(body.memoryIds)],
+    ] as const) {
+      if (list.length) {
+        await db(env, `${table}?user_id=eq.${user.id}&id=in.(${list.join(",")})`, { method: "DELETE" });
+      }
+    }
+    return json({ ok: true });
   }
 
   // 2FA status + settings (email OTP / authenticator app)

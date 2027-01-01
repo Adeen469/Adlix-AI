@@ -29,11 +29,10 @@ import {
 import type { User } from "@supabase/supabase-js";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
-  deriveProfileFromUser,
-  fetchCloudWorkspace,
+  deleteWorkspaceViaApi,
+  fetchWorkspaceViaApi,
   mergeCloudAndGuestWorkspace,
-  uploadWorkspaceItemsToSupabase,
-  upsertAndLoadUserProfile,
+  syncWorkspaceViaApi,
 } from "@/lib/supabase/sync";
 import {
   areConversationsEqual,
@@ -535,8 +534,7 @@ export default function AdlixWorkspacePage() {
 
   // Profile upsert + Supabase cloud hydration + guest-to-account migration on login
   useEffect(() => {
-    const supabase = getSupabaseBrowserClient();
-    if (!hydrated || !supabase || !userId) return;
+    if (!hydrated || !userId) return;
     let cancelled = false;
 
     pendingConvOpsRef.current = createPendingConversationOps();
@@ -545,33 +543,8 @@ export default function AdlixWorkspacePage() {
 
     (async () => {
       try {
-        const profilePromise = (async () => {
-          const currentUser =
-            authUserRef.current ??
-            (await supabase.auth.getUser()).data.user;
-          if (!currentUser || cancelled) return null;
-          return upsertAndLoadUserProfile(supabase, currentUser);
-        })();
-
-        const cloudPromise = fetchCloudWorkspace(supabase);
-        const [profileResult, cloudResult] = await Promise.allSettled([
-          profilePromise,
-          cloudPromise,
-        ]);
-
+        const cloud = await fetchWorkspaceViaApi();
         if (cancelled) return;
-
-        if (profileResult.status === "fulfilled" && profileResult.value) {
-          const profile = profileResult.value;
-          setUserDisplayName(profile.displayName);
-          setUserAvatarUrl(profile.avatarUrl);
-          setUserEmail(profile.email);
-          if (profile.preferences) {
-            setPreferences((prev) => ({ ...prev, ...profile.preferences }));
-          }
-        }
-
-        const cloud = cloudResult.status === "fulfilled" ? cloudResult.value : null;
         if (!cloud) return;
 
         const previousSyncedUserId = platformAdapter.readLocalJson<string | null>(
@@ -596,7 +569,7 @@ export default function AdlixWorkspacePage() {
           merged.conversationsToUpload.length > 0 ||
           merged.memoriesToUpload.length > 0
         ) {
-          await uploadWorkspaceItemsToSupabase(supabase, userId, {
+          await syncWorkspaceViaApi({
             folders: merged.foldersToUpload,
             conversations: merged.conversationsToUpload,
             memories: merged.memoriesToUpload,
@@ -734,63 +707,19 @@ export default function AdlixWorkspacePage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleNewChat, sidebarOpen, searchOpen, authOpen, shareOpen, settingsOpen]);
 
+  const syncConversationById = useCallback(
+    (id: string, patch: Partial<Conversation> = {}) => {
+      if (!userId) return;
+      const conv = conversationsRef.current.find((c) => c.id === id);
+      if (conv) void syncWorkspaceViaApi({ conversations: [{ ...conv, ...patch }] });
+    },
+    [userId]
+  );
+
   const syncConversationToSupabase = useCallback(
-    async (conv: Conversation, newMessages: ChatMessage[]) => {
-      const supabase = getSupabaseBrowserClient();
-      if (!supabase || !userId || temporaryChat) return;
-
-      await supabase.from("conversations").upsert(
-        {
-          id: conv.id,
-          user_id: userId,
-          folder_id: conv.folderId,
-          title: conv.title,
-          model_id: conv.modelId,
-          is_pinned: conv.isPinned,
-          is_archived: conv.isArchived,
-          last_message_at: conv.lastMessageAt,
-          created_at: conv.createdAt,
-        },
-        { onConflict: "id" }
-      );
-
-      if (newMessages.length > 0) {
-        await supabase.from("messages").upsert(
-          newMessages.map((m) => ({
-            id: m.id,
-            conversation_id: conv.id,
-            user_id: userId,
-            parent_id: m.parentId,
-            role: m.role,
-            content: m.content,
-            attachments: m.attachments ?? [],
-            citations: m.sources ?? [],
-            provider_used: m.providerUsed ?? null,
-            model_used: m.modelUsed ?? null,
-            reaction: m.reaction ?? null,
-            created_at: m.createdAt,
-          })),
-          { onConflict: "id" }
-        );
-      }
-
-      if (conv.canvas) {
-        await supabase.from("canvas_documents").upsert(
-          {
-            id: conv.canvas.id,
-            conversation_id: conv.id,
-            user_id: userId,
-            title: conv.canvas.title,
-            doc_type: conv.canvas.docType,
-            language: conv.canvas.language,
-            content: conv.canvas.content,
-            version: conv.canvas.version,
-            versions: conv.canvas.versions,
-            updated_at: conv.canvas.updatedAt,
-          },
-          { onConflict: "id" }
-        );
-      }
+    async (conv: Conversation, _newMessages: ChatMessage[]) => {
+      if (!userId || temporaryChat) return;
+      await syncWorkspaceViaApi({ conversations: [conv] });
     },
     [userId, temporaryChat]
   );
@@ -872,15 +801,7 @@ export default function AdlixWorkspacePage() {
             createdAt: now,
           };
           setMemories((prev) => [newMem, ...prev]);
-          const sb = getSupabaseBrowserClient();
-          if (sb && userId) {
-            sb.from("memories").insert({
-              id: newMem.id,
-              user_id: userId,
-              content: newMem.content,
-              source_conversation_id: convId,
-            });
-          }
+          if (userId) void syncWorkspaceViaApi({ memories: [newMem] });
         }
       }
 
@@ -1295,12 +1216,13 @@ export default function AdlixWorkspacePage() {
         c.id === activeConversationId ? { ...c, messages: updateMsg(c.messages) } : c
       )
     );
-    const sb = getSupabaseBrowserClient();
-    if (sb && userId) {
-      sb.from("messages")
-        .update({ reaction: nextReaction })
-        .eq("id", messageId)
-        .eq("user_id", userId);
+    if (userId && activeConversationId) {
+      const conv = conversationsRef.current.find((c) => c.id === activeConversationId);
+      if (conv) {
+        void syncWorkspaceViaApi({
+          conversations: [{ ...conv, messages: updateMsg(conv.messages) }],
+        });
+      }
     }
   };
 
@@ -1329,24 +1251,7 @@ export default function AdlixWorkspacePage() {
       setConversations((prev) =>
         prev.map((c) => (c.id === activeConversationId ? { ...c, canvas: doc } : c))
       );
-      const sb = getSupabaseBrowserClient();
-      if (sb && userId) {
-        sb.from("canvas_documents").upsert(
-          {
-            id: doc.id,
-            conversation_id: activeConversationId,
-            user_id: userId,
-            title: doc.title,
-            doc_type: doc.docType,
-            language: doc.language,
-            content: doc.content,
-            version: doc.version,
-            versions: doc.versions,
-            updated_at: doc.updatedAt,
-          },
-          { onConflict: "id" }
-        );
-      }
+      syncConversationById(activeConversationId, { canvas: doc });
     }
     if (typeof window !== "undefined" && window.innerWidth < 1280) {
       setSidebarOpen(false);
@@ -1361,24 +1266,7 @@ export default function AdlixWorkspacePage() {
       setConversations((prev) =>
         prev.map((c) => (c.id === activeConversationId ? { ...c, canvas: next } : c))
       );
-      const sb = getSupabaseBrowserClient();
-      if (sb && userId) {
-        sb.from("canvas_documents").upsert(
-          {
-            id: next.id,
-            conversation_id: activeConversationId,
-            user_id: userId,
-            title: next.title,
-            doc_type: next.docType,
-            language: next.language,
-            content: next.content,
-            version: next.version,
-            versions: next.versions,
-            updated_at: next.updatedAt,
-          },
-          { onConflict: "id" }
-        );
-      }
+      syncConversationById(activeConversationId, { canvas: next });
     }
   };
 
@@ -1515,16 +1403,7 @@ export default function AdlixWorkspacePage() {
               createdAt: new Date().toISOString(),
             };
             setFolders((prev) => [...prev, folder]);
-            const sb = getSupabaseBrowserClient();
-            if (sb && userId) {
-              sb.from("folders").insert({
-                id: folder.id,
-                user_id: userId,
-                name: folder.name,
-                color: folder.color,
-                system_prompt: folder.systemPrompt,
-              });
-            }
+            if (userId) void syncWorkspaceViaApi({ folders: [folder] });
           }}
           onDeleteFolder={(folderId) => {
             setFolders((prev) => prev.filter((f) => f.id !== folderId));
@@ -1532,10 +1411,7 @@ export default function AdlixWorkspacePage() {
               prev.map((c) => (c.folderId === folderId ? { ...c, folderId: null } : c))
             );
             if (activeFolderFilter === folderId) setActiveFolderFilter(null);
-            const sb = getSupabaseBrowserClient();
-            if (sb && userId) {
-              sb.from("folders").delete().eq("id", folderId).eq("user_id", userId);
-            }
+            if (userId) void deleteWorkspaceViaApi({ folderIds: [folderId] });
           }}
           onTogglePin={(id) => {
             const target = conversations.find((c) => c.id === id);
@@ -1543,26 +1419,14 @@ export default function AdlixWorkspacePage() {
             updateConversations((prev) =>
               prev.map((c) => (c.id === id ? { ...c, isPinned: nextPinned } : c))
             );
-            const sb = getSupabaseBrowserClient();
-            if (sb && userId) {
-              sb.from("conversations")
-                .update({ is_pinned: nextPinned })
-                .eq("id", id)
-                .eq("user_id", userId);
-            }
+            syncConversationById(id, { isPinned: nextPinned });
           }}
           onArchiveConversation={(id) => {
             updateConversations((prev) =>
               prev.map((c) => (c.id === id ? { ...c, isArchived: true } : c))
             );
             if (activeConversationId === id) setActiveConversationId(null);
-            const sb = getSupabaseBrowserClient();
-            if (sb && userId) {
-              sb.from("conversations")
-                .update({ is_archived: true })
-                .eq("id", id)
-                .eq("user_id", userId);
-            }
+            syncConversationById(id, { isArchived: true });
             notify("info", "Chat archived.");
           }}
           onDeleteConversation={(id) => {
@@ -1572,10 +1436,7 @@ export default function AdlixWorkspacePage() {
             }
             updateConversations((prev) => prev.filter((c) => c.id !== id));
             if (activeConversationId === id) setActiveConversationId(null);
-            const sb = getSupabaseBrowserClient();
-            if (sb && userId) {
-              sb.from("conversations").delete().eq("id", id).eq("user_id", userId);
-            }
+            if (userId) void deleteWorkspaceViaApi({ conversationIds: [id] });
           }}
           onRenameConversation={(id, title) => {
             if (isCloudSyncingRef.current) {
@@ -1584,26 +1445,14 @@ export default function AdlixWorkspacePage() {
             updateConversations((prev) =>
               prev.map((c) => (c.id === id ? { ...c, title } : c))
             );
-            const sb = getSupabaseBrowserClient();
-            if (sb && userId) {
-              sb.from("conversations")
-                .update({ title })
-                .eq("id", id)
-                .eq("user_id", userId);
-            }
+            syncConversationById(id, { title });
           }}
           onDuplicateConversation={handleDuplicateConversation}
           onMoveToFolder={(id, folderId) => {
             updateConversations((prev) =>
               prev.map((c) => (c.id === id ? { ...c, folderId } : c))
             );
-            const sb = getSupabaseBrowserClient();
-            if (sb && userId) {
-              sb.from("conversations")
-                .update({ folder_id: folderId })
-                .eq("id", id)
-                .eq("user_id", userId);
-            }
+            syncConversationById(id, { folderId });
           }}
           onExportMarkdown={handleExportMarkdown}
           onExportPdf={handleExportPdf}
@@ -1916,17 +1765,7 @@ export default function AdlixWorkspacePage() {
         preferences={preferences}
         onUpdatePreferences={(nextPrefs) => {
           setPreferences(nextPrefs);
-          const sb = getSupabaseBrowserClient();
-          if (sb && userId) {
-            sb.from("profiles")
-              .update({
-                theme: nextPrefs.theme,
-                default_model: nextPrefs.defaultModel,
-                custom_instructions: nextPrefs.customInstructions,
-                memory_enabled: nextPrefs.memoryEnabled,
-              })
-              .eq("id", userId);
-          }
+          // preferences are local until profile sync moves to the API
         }}
         memories={memories}
         onAddMemory={(content) => {
@@ -1936,34 +1775,18 @@ export default function AdlixWorkspacePage() {
             createdAt: new Date().toISOString(),
           };
           setMemories((prev) => [item, ...prev]);
-          const sb = getSupabaseBrowserClient();
-          if (sb && userId) {
-            sb.from("memories").insert({
-              id: item.id,
-              user_id: userId,
-              content: item.content,
-            });
-          }
+          if (userId) void syncWorkspaceViaApi({ memories: [item] });
         }}
         onDeleteMemory={(id) => {
           setMemories((prev) => prev.filter((m) => m.id !== id));
-          const sb = getSupabaseBrowserClient();
-          if (sb && userId) {
-            sb.from("memories").delete().eq("id", id).eq("user_id", userId);
-          }
+          if (userId) void deleteWorkspaceViaApi({ memoryIds: [id] });
         }}
         archivedConversations={conversations.filter((c) => c.isArchived)}
         onUnarchiveConversation={(id) => {
           updateConversations((prev) =>
             prev.map((c) => (c.id === id ? { ...c, isArchived: false } : c))
           );
-          const sb = getSupabaseBrowserClient();
-          if (sb && userId) {
-            sb.from("conversations")
-              .update({ is_archived: false })
-              .eq("id", id)
-              .eq("user_id", userId);
-          }
+          syncConversationById(id, { isArchived: false });
         }}
         onDeleteConversation={(id) => {
           if (isCloudSyncingRef.current) {
@@ -1971,10 +1794,7 @@ export default function AdlixWorkspacePage() {
             pendingConvOpsRef.current.upserted.delete(id);
           }
           updateConversations((prev) => prev.filter((c) => c.id !== id));
-          const sb = getSupabaseBrowserClient();
-          if (sb && userId) {
-            sb.from("conversations").delete().eq("id", id).eq("user_id", userId);
-          }
+          if (userId) void deleteWorkspaceViaApi({ conversationIds: [id] });
         }}
         onExportAllData={() => {
           const bundle = {
@@ -2018,9 +1838,10 @@ export default function AdlixWorkspacePage() {
           }
           updateConversations(() => []);
           setActiveConversationId(null);
-          const sb = getSupabaseBrowserClient();
-          if (sb && userId) {
-            sb.from("conversations").delete().eq("user_id", userId);
+          if (userId) {
+            void deleteWorkspaceViaApi({
+              conversationIds: conversationsRef.current.map((c) => c.id),
+            });
           }
           notify("info", "All chats deleted.");
         }}

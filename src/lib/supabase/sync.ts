@@ -559,3 +559,94 @@ export async function fetchCloudWorkspace(
 
   return { folders, conversations, memories };
 }
+
+// ---------- own-auth workspace sync (via Adlix API, session cookie) ----------
+// Supabase Auth is off; the browser never talks to Supabase directly.
+const apiBase = () => process.env.NEXT_PUBLIC_API_BASE_URL || "";
+
+export async function fetchWorkspaceViaApi(): Promise<{
+  folders: FolderProject[];
+  conversations: Conversation[];
+  memories: MemoryItem[];
+} | null> {
+  const res = await fetch(`${apiBase()}/api/v1/workspace`, { credentials: "include" });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  if (!data?.ok) return null;
+
+  const folders: FolderProject[] = (data.folders ?? []).map((f: any) => ({
+    id: f.id, name: f.name, color: f.color,
+    systemPrompt: f.system_prompt || "", createdAt: f.created_at,
+  }));
+  const memories: MemoryItem[] = (data.memories ?? []).map((m: any) => ({
+    id: m.id, content: m.content,
+    sourceConversationId: m.source_conversation_id ?? undefined,
+    createdAt: m.created_at,
+  }));
+  const msgsByConv = new Map<string, ChatMessage[]>();
+  for (const m of data.messages ?? []) {
+    const list = msgsByConv.get(m.conversation_id) ?? [];
+    list.push({
+      id: m.id, conversationId: m.conversation_id, parentId: m.parent_id,
+      role: m.role as "user" | "assistant", content: m.content,
+      attachments: Array.isArray(m.attachments) ? m.attachments : [],
+      sources: Array.isArray(m.citations) ? m.citations : [],
+      providerUsed: m.provider_used ?? undefined,
+      modelUsed: m.model_used ?? undefined,
+      reaction: (m.reaction as "like" | "dislike" | null) ?? null,
+      createdAt: m.created_at,
+    });
+    msgsByConv.set(m.conversation_id, list);
+  }
+  const canvasByConv = new Map<string, CanvasDoc>();
+  for (const d of data.canvas ?? []) {
+    canvasByConv.set(d.conversation_id, {
+      id: d.id, conversationId: d.conversation_id, title: d.title,
+      docType: d.doc_type === "code" ? "code" : "markdown",
+      language: d.language || "markdown", content: d.content,
+      version: d.version ?? 1,
+      versions: Array.isArray(d.versions) ? d.versions : [],
+      updatedAt: d.updated_at,
+    });
+  }
+  const conversations: Conversation[] = (data.conversations ?? []).map((c: any) => ({
+    id: c.id, title: c.title, folderId: c.folder_id, modelId: c.model_id,
+    isPinned: c.is_pinned, isArchived: c.is_archived,
+    activeBranchByParent: {},
+    messages: msgsByConv.get(c.id) ?? [],
+    canvas: canvasByConv.get(c.id) ?? null,
+    lastMessageAt: c.last_message_at, createdAt: c.created_at,
+  }));
+  return { folders, conversations, memories };
+}
+
+export async function syncWorkspaceViaApi(items: {
+  folders?: FolderProject[];
+  conversations?: Conversation[];
+  memories?: MemoryItem[];
+}): Promise<void> {
+  const conversations = items.conversations ?? [];
+  await fetch(`${apiBase()}/api/v1/workspace/sync`, {
+    method: "POST", credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      folders: items.folders ?? [],
+      conversations,
+      messages: conversations.flatMap((c) => c.messages),
+      canvas: conversations.map((c) => c.canvas).filter(Boolean),
+      memories: items.memories ?? [],
+    }),
+  }).catch(() => {});
+}
+
+export async function deleteWorkspaceViaApi(ids: {
+  conversationIds?: string[];
+  folderIds?: string[];
+  memoryIds?: string[];
+}): Promise<void> {
+  await fetch(`${apiBase()}/api/v1/workspace/delete`, {
+    method: "POST", credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(ids),
+  }).catch(() => {});
+}
