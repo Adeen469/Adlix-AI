@@ -364,12 +364,20 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
   if (request.method === "POST" && path === "/api/v1/auth/register") {
     const email = normalizeEmail(body.email || body.username || "");
     const password = String(body.password || "");
-    if (!email || password.length < 10 || password.length > 128) {
-      return json({ error: "Enter a valid email/username and a password of 10+ characters." }, 400);
+    if (!email) {
+      return json({ error: "Please enter a valid email address." }, 400);
+    }
+    if (password.length < 10 || password.length > 128) {
+      return json({ error: "Password must be at least 10 characters." }, 400);
     }
     const existing = await findUser(env, email);
-    if (existing) return json(GENERIC); // no enumeration
-    const [user] = await db(env, "adlix_users", {
+    if (existing && existing.status === "active") {
+      return json({ error: "This email is already registered. Please sign in." }, 409);
+    }
+    if (existing && existing.status === "disabled") {
+      return json({ error: "This account is restricted. Try again later." }, 403);
+    }
+    const user = existing || (await db(env, "adlix_users", {
       method: "POST",
       body: JSON.stringify({
         email,
@@ -378,7 +386,13 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
         status: "pending",
         role: "user", // never from client: no signup-as-admin / mass assignment
       }),
-    });
+    }))[0];
+    if (existing) {
+      await db(env, `adlix_users?id=eq.${user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ password_hash: await hashPassword(password, env.AUTH_PEPPER || "") }),
+      });
+    }
     // Same-browser binding: cookie here, hash stored with the token.
     const browserKey = randomToken(32);
     const token = randomToken(32);
@@ -392,13 +406,18 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
         expires_at: new Date(Date.now() + ACTIVATION_HOURS * 3600_000).toISOString(),
       }),
     });
-    await sendMail(
+    const sent = await sendMail(
       env,
       email,
       "Activate your Adlix account",
       `<p>Welcome to Adlix.</p><p><a href="${appUrl}/activate?token=${token}">Activate your account</a></p><p>Open this link in the same browser where you registered. It expires in ${ACTIVATION_HOURS} hours.</p>`,
     );
-    return json(GENERIC, 200, { "Set-Cookie": cookie("adlix_browser", browserKey, ACTIVATION_HOURS * 3600) });
+    if (!sent) {
+      return json({ error: "We could not send the activation email. This is a system issue on our side, please try again in a few minutes." }, 502);
+    }
+    return json({ ok: true, message: "Activation link sent to your email." }, 200, {
+      "Set-Cookie": cookie("adlix_browser", browserKey, ACTIVATION_HOURS * 3600),
+    });
   }
 
   // Activate (same browser only)
