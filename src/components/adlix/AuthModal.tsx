@@ -27,7 +27,19 @@ async function authPost(path: string, body: Record<string, unknown>) {
 }
 
 export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalProps) {
-  const [mode, setMode] = useState<"login" | "register" | "forgot">("login");
+  const [mode, setModeState] = useState<"login" | "register" | "forgot">("login");
+  const setMode = (m: "login" | "register" | "forgot") => {
+    setModeState(m);
+    if (typeof window !== "undefined") {
+      window.history.replaceState({}, "", `${window.location.pathname}?${m}`);
+    }
+  };
+  useEffect(() => {
+    if (open && typeof window !== "undefined") {
+      window.history.replaceState({}, "", `${window.location.pathname}?${mode}`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");

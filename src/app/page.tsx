@@ -343,6 +343,16 @@ export default function AdlixWorkspacePage() {
   }, [preferences.theme]);
 
 
+
+  // Deep link: /?login, /?register, /?forgot opens the auth card
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("login") || params.has("register") || params.has("forgot")) {
+      setAuthOpen(true);
+    }
+  }, []);
+
   // Own Adlix session (email/password + Google) — UI identity source
   useEffect(() => {
     let cancelled = false;
@@ -1808,8 +1818,14 @@ export default function AdlixWorkspacePage() {
         onClose={() => {
           setAuthOpen(false);
           setAuthInitialError("");
+          if (typeof window !== "undefined") {
+            window.history.replaceState({}, "", window.location.pathname);
+          }
         }}
         onSuccess={() => {
+          if (typeof window !== "undefined") {
+            window.history.replaceState({}, "", window.location.pathname);
+          }
           notify("success", "Logged in successfully.");
           refreshServerTelemetry();
         }}
