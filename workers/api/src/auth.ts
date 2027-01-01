@@ -1,0 +1,397 @@
+// Adlix own authentication for Cloudflare Workers.
+// Supabase is database only. No Google OAuth, no magic link.
+// Register: username/email + password -> activation link (same browser only).
+// Login: username/email + password, optional 2FA (email OTP / TOTP / passkey).
+
+export interface AuthEnv {
+  SUPABASE_URL?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  AUTH_PEPPER?: string; // Worker secret, never in code/Git
+  RESEND_API_KEY?: string; // Worker secret for activation/OTP mail
+  MAIL_FROM?: string; // e.g. "Adlix <noreply@your-domain>"
+  APP_URL?: string; // https://adlix.adeengamers946.workers.dev
+}
+
+const SESSION_DAYS = 30;
+const ACTIVATION_HOURS = 24;
+const OTP_MINUTES = 10;
+const MAX_OTP_ATTEMPTS = 5;
+const MAX_FAILED_LOGINS = 8;
+const LOCK_MINUTES = 15;
+
+// ---------- username rule ----------
+// "adeen" -> "adeen@gmail.com"; "adeen@org.com" stays. Login + registration.
+export function normalizeEmail(input: string): string | null {
+  const raw = String(input || "").trim().toLowerCase();
+  if (!raw || raw.length > 254) return null;
+  const email = raw.includes("@") ? raw : `${raw}@gmail.com`;
+  // allowlist: blocks script-in-username and header injection
+  if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) return null;
+  if (/[\r\n<>\"'\\]/.test(email)) return null;
+  return email;
+}
+
+// ---------- crypto helpers (WebCrypto, no RSA anywhere) ----------
+const enc = new TextEncoder();
+function b64url(bytes: Uint8Array): string {
+  let s = "";
+  bytes.forEach((b) => (s += String.fromCharCode(b)));
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function randomToken(bytes = 32): string {
+  return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// Password: scrypt-class slow hash via PBKDF2-HMAC-SHA256, 600k iterations
+// (OWASP), unique 16-byte salt per user, pepper from Worker secret.
+// Stored format: pbkdf2$iterations$salt$hash
+export async function hashPassword(password: string, pepper = ""): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", enc.encode(password + pepper), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: 600_000 },
+    key,
+    256,
+  );
+  return `pbkdf2$600000$${b64url(salt)}$${b64url(new Uint8Array(bits))}`;
+}
+export async function verifyPassword(password: string, stored: string, pepper = ""): Promise<boolean> {
+  const parts = String(stored || "").split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
+  const iterations = Number(parts[1]);
+  const salt = Uint8Array.from(atob(parts[2].replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey("raw", enc.encode(password + pepper), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations },
+    key,
+    256,
+  );
+  return timingSafeEqual(b64url(new Uint8Array(bits)), parts[3]);
+}
+
+// ---------- Supabase REST (service role, Worker only) ----------
+async function db(env: AuthEnv, path: string, init: RequestInit = {}): Promise<any> {
+  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/${path}`, {
+    ...init,
+    headers: {
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY || "",
+      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY || ""}`,
+      "Content-Type": "application/json",
+      Prefer: "return=representation",
+      ...(init.headers || {}),
+    },
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`db ${res.status}`);
+  return text ? JSON.parse(text) : null;
+}
+const q = encodeURIComponent;
+
+async function findUser(env: AuthEnv, email: string) {
+  const rows = await db(env, `adlix_users?email=eq.${q(email)}&select=*&limit=1`);
+  return rows?.[0] || null;
+}
+
+// ---------- mail ----------
+async function sendMail(env: AuthEnv, to: string, subject: string, html: string): Promise<boolean> {
+  if (!env.RESEND_API_KEY || !env.MAIL_FROM) return false;
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from: env.MAIL_FROM, to, subject, html }),
+  });
+  return res.ok;
+}
+
+// ---------- cookies ----------
+function cookie(name: string, value: string, maxAgeSec: number): string {
+  return `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeSec}`;
+}
+function readCookie(request: Request, name: string): string | null {
+  const header = request.headers.get("Cookie") || "";
+  for (const part of header.split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === name) return v.join("=");
+  }
+  return null;
+}
+
+function json(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...extraHeaders },
+  });
+}
+// Same message for exists / not-exists: no account enumeration.
+const GENERIC = { ok: true, message: "If this email can be used, we sent the next step to it." };
+
+async function createSession(env: AuthEnv, userId: string): Promise<string> {
+  const token = randomToken(32);
+  const expires = new Date(Date.now() + SESSION_DAYS * 86400_000).toISOString();
+  await db(env, "adlix_sessions", {
+    method: "POST",
+    body: JSON.stringify({ user_id: userId, token_hash: await sha256Hex(token), expires_at: expires }),
+  });
+  return token;
+}
+
+export async function sessionUser(env: AuthEnv, request: Request) {
+  const token = readCookie(request, "adlix_session");
+  if (!token) return null;
+  const rows = await db(
+    env,
+    `adlix_sessions?token_hash=eq.${await sha256Hex(token)}&select=user_id,expires_at&limit=1`,
+  );
+  const session = rows?.[0];
+  if (!session || new Date(session.expires_at).getTime() < Date.now()) return null;
+  const users = await db(env, `adlix_users?id=eq.${session.user_id}&select=id,email,display_name,role,status&limit=1`);
+  const user = users?.[0];
+  return user && user.status === "active" ? user : null;
+}
+
+// ---------- routes ----------
+export async function handleAuth(request: Request, env: AuthEnv, url: URL): Promise<Response | null> {
+  const path = url.pathname;
+  if (!path.startsWith("/api/v1/auth/")) return null;
+  const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
+  const appUrl = (env.APP_URL || "https://adlix.adeengamers946.workers.dev").replace(/\/$/, "");
+
+  // Register
+  if (request.method === "POST" && path === "/api/v1/auth/register") {
+    const email = normalizeEmail(body.email || body.username || "");
+    const password = String(body.password || "");
+    if (!email || password.length < 10 || password.length > 128) {
+      return json({ error: "Enter a valid email/username and a password of 10+ characters." }, 400);
+    }
+    const existing = await findUser(env, email);
+    if (existing) return json(GENERIC); // no enumeration
+    const [user] = await db(env, "adlix_users", {
+      method: "POST",
+      body: JSON.stringify({
+        email,
+        password_hash: await hashPassword(password, env.AUTH_PEPPER || ""),
+        display_name: email.split("@")[0],
+        status: "pending",
+        role: "user", // never from client: no signup-as-admin / mass assignment
+      }),
+    });
+    // Same-browser binding: cookie here, hash stored with the token.
+    const browserKey = randomToken(32);
+    const token = randomToken(32);
+    await db(env, "adlix_tokens", {
+      method: "POST",
+      body: JSON.stringify({
+        user_id: user.id,
+        kind: "activation",
+        token_hash: await sha256Hex(token),
+        browser_hash: await sha256Hex(browserKey),
+        expires_at: new Date(Date.now() + ACTIVATION_HOURS * 3600_000).toISOString(),
+      }),
+    });
+    await sendMail(
+      env,
+      email,
+      "Activate your Adlix account",
+      `<p>Welcome to Adlix.</p><p><a href="${appUrl}/activate?token=${token}">Activate your account</a></p><p>Open this link in the same browser where you registered. It expires in ${ACTIVATION_HOURS} hours.</p>`,
+    );
+    return json(GENERIC, 200, { "Set-Cookie": cookie("adlix_browser", browserKey, ACTIVATION_HOURS * 3600) });
+  }
+
+  // Activate (same browser only)
+  if (request.method === "POST" && path === "/api/v1/auth/activate") {
+    const token = String(body.token || "");
+    const browserKey = readCookie(request, "adlix_browser");
+    if (!token || !browserKey) {
+      return json({ error: "Open the activation link in the same browser where you registered." }, 400);
+    }
+    const rows = await db(
+      env,
+      `adlix_tokens?kind=eq.activation&token_hash=eq.${await sha256Hex(token)}&used_at=is.null&select=*&limit=1`,
+    );
+    const row = rows?.[0];
+    if (!row || new Date(row.expires_at).getTime() < Date.now()) {
+      return json({ error: "This activation link is invalid or expired." }, 400);
+    }
+    if (!timingSafeEqual(row.browser_hash || "", await sha256Hex(browserKey))) {
+      return json({ error: "Open the activation link in the same browser where you registered." }, 403);
+    }
+    await db(env, `adlix_tokens?id=eq.${row.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ used_at: new Date().toISOString() }),
+    });
+    await db(env, `adlix_users?id=eq.${row.user_id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "active", updated_at: new Date().toISOString() }),
+    });
+    const session = await createSession(env, row.user_id);
+    return json({ ok: true }, 200, {
+      "Set-Cookie": cookie("adlix_session", session, SESSION_DAYS * 86400),
+    });
+  }
+
+  // Login
+  if (request.method === "POST" && path === "/api/v1/auth/login") {
+    const email = normalizeEmail(body.email || body.username || "");
+    const password = String(body.password || "");
+    const user = email ? await findUser(env, email) : null;
+    // Always run a verify to keep timing flat (no enumeration).
+    const ok = await verifyPassword(password, user?.password_hash || (await hashPassword(randomToken(8))), env.AUTH_PEPPER || "");
+    if (!user || !ok || user.status !== "active") {
+      if (user) {
+        const failed = (user.failed_logins || 0) + 1;
+        await db(env, `adlix_users?id=eq.${user.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            failed_logins: failed,
+            locked_until: failed >= MAX_FAILED_LOGINS ? new Date(Date.now() + LOCK_MINUTES * 60_000).toISOString() : user.locked_until,
+          }),
+        });
+      }
+      return json({ error: "Email/username or password is wrong." }, 401);
+    }
+    if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+      return json({ error: "Too many attempts. Try again later." }, 429);
+    }
+    await db(env, `adlix_users?id=eq.${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ failed_logins: 0, locked_until: null }),
+    });
+
+    // 2FA gate
+    const needs2fa = user.email_otp_2fa || user.totp_enabled;
+    if (needs2fa && !body.code) {
+      if (user.email_otp_2fa && !user.totp_enabled) {
+        const code = String(Math.floor(100000 + Math.random() * 900000));
+        await db(env, "adlix_tokens", {
+          method: "POST",
+          body: JSON.stringify({
+            user_id: user.id,
+            kind: "email_otp",
+            token_hash: await sha256Hex(code),
+            expires_at: new Date(Date.now() + OTP_MINUTES * 60_000).toISOString(),
+          }),
+        });
+        await sendMail(env, user.email, "Your Adlix login code", `<p>Your code is <b>${code}</b>. It expires in ${OTP_MINUTES} minutes.</p>`);
+      }
+      return json({ ok: false, needs2fa: true, method: user.totp_enabled ? "totp" : "email_otp" }, 401);
+    }
+    if (needs2fa && body.code) {
+      const passed = user.totp_enabled
+        ? await verifyTotp(env, user, String(body.code))
+        : await verifyEmailOtp(env, user.id, String(body.code));
+      if (!passed) return json({ error: "Code is wrong or expired." }, 401);
+    }
+
+    const session = await createSession(env, user.id);
+    return json(
+      { ok: true, user: { email: user.email, displayName: user.display_name, role: user.role } },
+      200,
+      { "Set-Cookie": cookie("adlix_session", session, SESSION_DAYS * 86400) },
+    );
+  }
+
+  // Logout: revoke server-side
+  if (request.method === "POST" && path === "/api/v1/auth/logout") {
+    const token = readCookie(request, "adlix_session");
+    if (token) {
+      await db(env, `adlix_sessions?token_hash=eq.${await sha256Hex(token)}`, { method: "DELETE" });
+    }
+    return json({ ok: true }, 200, { "Set-Cookie": cookie("adlix_session", "", 0) });
+  }
+
+  // Who am I
+  if (request.method === "GET" && path === "/api/v1/auth/me") {
+    const user = await sessionUser(env, request);
+    return user ? json({ ok: true, user }) : json({ ok: false }, 401);
+  }
+
+  // Password reset request (generic response, same-browser not required)
+  if (request.method === "POST" && path === "/api/v1/auth/forgot") {
+    const email = normalizeEmail(body.email || body.username || "");
+    const user = email ? await findUser(env, email) : null;
+    if (user && user.status === "active") {
+      const token = randomToken(32);
+      await db(env, "adlix_tokens", {
+        method: "POST",
+        body: JSON.stringify({
+          user_id: user.id,
+          kind: "password_reset",
+          token_hash: await sha256Hex(token),
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        }),
+      });
+      await sendMail(env, email!, "Reset your Adlix password", `<p><a href="${appUrl}/reset?token=${token}">Reset password</a>. Expires in 1 hour.</p>`);
+    }
+    return json(GENERIC);
+  }
+
+  return json({ error: "Not found" }, 404);
+}
+
+async function verifyEmailOtp(env: AuthEnv, userId: string, code: string): Promise<boolean> {
+  const rows = await db(
+    env,
+    `adlix_tokens?user_id=eq.${userId}&kind=eq.email_otp&used_at=is.null&select=*&order=created_at.desc&limit=1`,
+  );
+  const row = rows?.[0];
+  if (!row || new Date(row.expires_at).getTime() < Date.now() || row.attempts >= MAX_OTP_ATTEMPTS) return false;
+  const match = timingSafeEqual(row.token_hash, await sha256Hex(code.trim()));
+  await db(env, `adlix_tokens?id=eq.${row.id}`, {
+    method: "PATCH",
+    body: JSON.stringify(match ? { used_at: new Date().toISOString() } : { attempts: row.attempts + 1 }),
+  });
+  return match;
+}
+
+// TOTP (Google Authenticator): RFC 6238, secret stored AES-256-GCM encrypted.
+async function totpKey(env: AuthEnv): Promise<CryptoKey> {
+  const raw = await crypto.subtle.digest("SHA-256", enc.encode(env.AUTH_PEPPER || "adlix"));
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+export async function encryptTotpSecret(env: AuthEnv, secretB32: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await totpKey(env), enc.encode(secretB32));
+  return `${b64url(iv)}.${b64url(new Uint8Array(cipher))}`;
+}
+async function decryptTotpSecret(env: AuthEnv, stored: string): Promise<string> {
+  const [ivPart, cipherPart] = stored.split(".");
+  const dec = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: dec(ivPart) }, await totpKey(env), dec(cipherPart));
+  return new TextDecoder().decode(plain);
+}
+function base32Decode(input: string): Uint8Array {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0, value = 0;
+  const out: number[] = [];
+  for (const ch of input.toUpperCase().replace(/=+$/, "")) {
+    value = (value << 5) | alphabet.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) out.push((value >>> (bits - 8)) & 0xff), (bits -= 8);
+  }
+  return new Uint8Array(out);
+}
+async function verifyTotp(env: AuthEnv, user: any, code: string): Promise<boolean> {
+  if (!user.totp_secret_enc) return false;
+  const secret = base32Decode(await decryptTotpSecret(env, user.totp_secret_enc));
+  const key = await crypto.subtle.importKey("raw", secret.buffer as ArrayBuffer, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const counter = Math.floor(Date.now() / 30_000);
+  for (const step of [counter - 1, counter, counter + 1]) {
+    const msg = new DataView(new ArrayBuffer(8));
+    msg.setBigUint64(0, BigInt(step));
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg.buffer));
+    const offset = sig[sig.length - 1] & 0x0f;
+    const binary = ((sig[offset] & 0x7f) << 24) | (sig[offset + 1] << 16) | (sig[offset + 2] << 8) | sig[offset + 3];
+    if (String(binary % 1_000_000).padStart(6, "0") === code.trim()) return true;
+  }
+  return false;
+}

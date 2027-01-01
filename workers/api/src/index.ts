@@ -1,3 +1,4 @@
+import { handleAuth, sessionUser } from "./auth";
 export interface KVNamespaceLike {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
@@ -20,6 +21,10 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
   ADLIX_CACHE_KV?: KVNamespaceLike;
   RATE_LIMITER?: RateLimiterLike;
+  AUTH_PEPPER?: string;
+  RESEND_API_KEY?: string;
+  MAIL_FROM?: string;
+  APP_URL?: string;
 }
 
 export interface ExecutionContextLike {
@@ -212,6 +217,13 @@ export default {
         return new Response(null, { status: 204, headers: cors });
       }
 
+      const authResponse = await handleAuth(request, env, url);
+      if (authResponse) {
+        const headers = new Headers(authResponse.headers);
+        Object.entries(cors).forEach(([k, v]) => headers.set(k, v));
+        return new Response(authResponse.body, { status: authResponse.status, headers });
+      }
+
       // GET /api/v1/health
       if (request.method === "GET" && url.pathname === "/api/v1/health") {
         return new Response(
@@ -245,7 +257,8 @@ export default {
         }
       }
 
-      const userId = await verifySupabaseJwt(env, request.headers.get("Authorization"));
+      const session = await sessionUser(env, request).catch(() => null);
+      const userId = session?.id || (await verifySupabaseJwt(env, request.headers.get("Authorization")));
 
     // GET /api/v1/usage
     if (request.method === "GET" && url.pathname === "/api/v1/usage") {
