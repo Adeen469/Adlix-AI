@@ -1232,6 +1232,36 @@ export default function AdlixWorkspacePage() {
     });
   };
 
+  // Follow-up typed on a shared-link page: send it once the copied
+  // chat is open here.
+  const pendingPromptSentRef = useRef(false);
+  useEffect(() => {
+    if (!hydrated || !activeConversationId || pendingPromptSentRef.current) return;
+    let text: string | null = null;
+    try {
+      text = window.sessionStorage.getItem(
+        `adlix_pending_prompt_${activeConversationId}`
+      );
+      if (text) {
+        window.sessionStorage.removeItem(
+          `adlix_pending_prompt_${activeConversationId}`
+        );
+      }
+    } catch {}
+    if (!text) return;
+    pendingPromptSentRef.current = true;
+    const conv = conversationsRef.current.find(
+      (c) => c.id === activeConversationId
+    );
+    const last = conv?.messages[conv.messages.length - 1];
+    void sendPromptTurn({
+      text,
+      parentId: last?.id ?? null,
+      existingConvId: activeConversationId,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated, activeConversationId]);
+
   const handleStopStreaming = () => {
     abortControllerRef.current?.abort();
     setIsStreaming(false);

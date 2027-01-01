@@ -13,6 +13,7 @@ function ShareContent() {
   const params = useSearchParams();
   const token = params.get("token") || "";
   const [loading, setLoading] = useState(true);
+  const [followUp, setFollowUp] = useState("");
   const [error, setError] = useState("");
   const [snapshot, setSnapshot] = useState<{
     title: string;
@@ -59,6 +60,62 @@ function ShareContent() {
         setLoading(false);
       });
   }, [token]);
+
+
+  // Copy the snapshot into this browser as a real chat and open it,
+  // so the reader can continue the conversation (guest or signed in).
+  const continueChat = () => {
+    if (!snapshot) return;
+    const convId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    let parentId: string | null = null;
+    const messages = snapshot.messages.map((m) => {
+      const id = crypto.randomUUID();
+      const msg = {
+        id,
+        conversationId: convId,
+        parentId,
+        role: m.role,
+        content: m.content,
+        createdAt: m.createdAt || now,
+        modelUsed: m.modelUsed,
+        sources: m.sources,
+      };
+      parentId = id;
+      return msg;
+    });
+    const conversation = {
+      id: convId,
+      title: snapshot.title,
+      folderId: null,
+      modelId: "auto",
+      isPinned: false,
+      isArchived: false,
+      activeBranchByParent: {},
+      messages,
+      canvas: null,
+      lastMessageAt: now,
+      createdAt: now,
+    };
+    try {
+      const raw = window.localStorage.getItem("adlix_conversations_v1");
+      const existing = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(existing) ? existing : [];
+      window.localStorage.setItem(
+        "adlix_conversations_v1",
+        JSON.stringify([conversation, ...list])
+      );
+      if (followUp.trim()) {
+        window.sessionStorage.setItem(
+          `adlix_pending_prompt_${convId}`,
+          followUp.trim()
+        );
+      }
+    } catch {
+      // storage full/blocked: still open Adlix
+    }
+    window.location.href = `/?c=${convId}`;
+  };
 
   return (
     <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)]">
@@ -134,6 +191,24 @@ function ShareContent() {
                 </div>
               )
             )}
+
+            <div className="sticky bottom-4 flex items-center gap-2 rounded-3xl border border-[var(--border)] bg-[var(--surface-elevated)] p-2 shadow-lg">
+              <input
+                value={followUp}
+                onChange={(e) => setFollowUp(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") continueChat();
+                }}
+                placeholder="Ask a follow-up to continue this chat..."
+                className="min-w-0 flex-1 bg-transparent px-3 py-2 text-[15px] outline-none placeholder:text-[var(--muted-foreground)]"
+              />
+              <button
+                onClick={continueChat}
+                className="shrink-0 rounded-2xl bg-[#10a37f] px-4 py-2 text-sm font-medium text-white hover:bg-[#0e906f]"
+              >
+                Continue chat
+              </button>
+            </div>
           </div>
         )}
       </main>
