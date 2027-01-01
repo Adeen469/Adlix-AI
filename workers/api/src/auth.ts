@@ -287,7 +287,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
     const state = randomToken(24);
     const params = new URLSearchParams({
       client_id: env.GOOGLE_CLIENT_ID,
-      redirect_uri: `${appUrl}/api/v1/auth/google/callback`,
+      redirect_uri: `${new URL(request.url).origin}/api/v1/auth/google/callback`,
       response_type: "code",
       scope: "openid email profile",
       state,
@@ -316,7 +316,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
         code,
         client_id: env.GOOGLE_CLIENT_ID || "",
         client_secret: env.GOOGLE_CLIENT_SECRET || "",
-        redirect_uri: `${appUrl}/api/v1/auth/google/callback`,
+        redirect_uri: `${new URL(request.url).origin}/api/v1/auth/google/callback`,
         grant_type: "authorization_code",
       }),
     });
