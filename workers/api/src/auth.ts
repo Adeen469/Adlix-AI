@@ -52,31 +52,36 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-// Password: scrypt-class slow hash via PBKDF2-HMAC-SHA256, 600k iterations
-// (OWASP), unique 16-byte salt per user, pepper from Worker secret.
-// Stored format: pbkdf2$iterations$salt$hash
+// Password: slow hash via PBKDF2-HMAC-SHA256. Workers cap one call at 100k
+// iterations, so chain 6 rounds of 100k = 600k total work (OWASP level).
+// Unique 16-byte salt per user, pepper from Worker secret.
+// Stored format: pbkdf2$rounds$salt$hash
+async function pbkdf2Chain(password: string, salt: Uint8Array, rounds: number): Promise<Uint8Array> {
+  let material = enc.encode(password);
+  for (let round = 0; round < rounds; round++) {
+    const key = await crypto.subtle.importKey("raw", material.buffer as ArrayBuffer, "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", hash: "SHA-256", salt: salt.buffer as ArrayBuffer, iterations: 100_000 },
+      key,
+      256,
+    );
+    material = new Uint8Array(bits);
+  }
+  return material;
+}
 export async function hashPassword(password: string, pepper = ""): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await crypto.subtle.importKey("raw", enc.encode(password + pepper), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt, iterations: 600_000 },
-    key,
-    256,
-  );
-  return `pbkdf2$600000$${b64url(salt)}$${b64url(new Uint8Array(bits))}`;
+  const bits = await pbkdf2Chain(password + pepper, salt, 6);
+  return `pbkdf2$6$${b64url(salt)}$${b64url(bits)}`;
 }
 export async function verifyPassword(password: string, stored: string, pepper = ""): Promise<boolean> {
   const parts = String(stored || "").split("$");
   if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
-  const iterations = Number(parts[1]);
+  const rounds = Number(parts[1]);
+  if (!Number.isInteger(rounds) || rounds < 1 || rounds > 20) return false;
   const salt = Uint8Array.from(atob(parts[2].replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-  const key = await crypto.subtle.importKey("raw", enc.encode(password + pepper), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt, iterations },
-    key,
-    256,
-  );
-  return timingSafeEqual(b64url(new Uint8Array(bits)), parts[3]);
+  const bits = await pbkdf2Chain(password + pepper, salt, rounds);
+  return timingSafeEqual(b64url(bits), parts[3]);
 }
 
 // ---------- Supabase REST (service role, Worker only) ----------
@@ -223,6 +228,15 @@ async function mailAllowed(env: AuthEnv, userId: string, ipHash: string): Promis
   return true;
 }
 
+async function ipRestricted(env: AuthEnv, ipHash: string): Promise<boolean> {
+  if (!ipHash) return false;
+  const rows = await db(
+    env,
+    `adlix_tokens?browser_hash=eq.${ipHash}&kind=eq.password_reset&select=expires_at&order=created_at.desc&limit=1`,
+  );
+  return Boolean(rows?.[0] && new Date(rows[0].expires_at).getTime() > Date.now());
+}
+
 async function recordAbuse(env: AuthEnv, user: any, ipHash: string): Promise<void> {
   const dayAgo = new Date(Date.now() - 86400_000).toISOString();
   const rows = await db(
@@ -235,11 +249,23 @@ async function recordAbuse(env: AuthEnv, user: any, ipHash: string): Promise<voi
     method: "PATCH",
     body: JSON.stringify({ status: "disabled", locked_until: until }),
   });
+  if (ipHash) {
+    await db(env, "adlix_tokens", {
+      method: "POST",
+      body: JSON.stringify({
+        user_id: user.id,
+        kind: "password_reset",
+        token_hash: "ip-restriction",
+        browser_hash: ipHash,
+        expires_at: until,
+      }),
+    });
+  }
   await sendMail(
     env,
     OWNER_ALERT_EMAIL,
     "Adlix security alert: user restricted for 1 month",
-    `<p>Hello Adeen,</p><p>A user kept requesting login codes without signing in, even after rate limits.</p><p>User email: ${user.email}</p><p>Action taken: account restricted for 1 month, until ${until}.</p><p>This is an automatic alert from Adlix.</p>`,
+    `<p>Hello Adeen,</p><p>A user kept requesting login codes without signing in, even after rate limits.</p><p>User email: ${user.email}</p><p>Action taken: the account and the IP address are both restricted for 1 month, until ${until}.</p><p>This is an automatic alert from Adlix.</p>`,
   );
 }
 
@@ -355,8 +381,12 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
     const needs2fa = user.email_otp_2fa || user.totp_enabled;
     if (needs2fa && !body.code) {
       if (user.email_otp_2fa && !user.totp_enabled) {
-        if (!(await mailAllowed(env, user.id, ""))) {
-          await recordAbuse(env, user, "");
+        const ipHash = await sha256Hex(request.headers.get("CF-Connecting-IP") || "");
+        if (await ipRestricted(env, ipHash)) {
+          return json({ error: "This network is restricted. Try again later." }, 403);
+        }
+        if (!(await mailAllowed(env, user.id, ipHash))) {
+          await recordAbuse(env, user, ipHash);
           return json({ error: "Too many code requests. Wait a while and try again." }, 429);
         }
         const code = String(Math.floor(100000 + Math.random() * 900000));
