@@ -523,7 +523,7 @@ export function SettingsModal({
           {tab === "security" && (
             <div className="space-y-5">
               <div>
-                <h3 className="font-display text-sm font-semibold">Two-factor authentication</h3>
+                <h3 className="font-display text-sm font-semibold">Security</h3>
                 <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
                   Extra code at sign-in, on top of your password.
                 </p>
@@ -675,6 +675,41 @@ export function SettingsModal({
 
           {tab === "general" && (
             <div className="space-y-5">
+              <div>
+                <h3 className="font-display text-sm font-semibold">Language</h3>
+                <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                  Adlix replies in the language you write in.
+                </p>
+              </div>
+
+              <div>
+                <h3 className="font-display text-sm font-semibold">Default model</h3>
+                <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                  Model used for new chats. Auto picks the fastest model for each message.
+                </p>
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {[
+                    { id: "auto", label: "Auto" },
+                    { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B" },
+                    { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onUpdatePreferences({ ...preferences, defaultModel: opt.id })}
+                      className={cn(
+                        "rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors",
+                        preferences.defaultModel === opt.id
+                          ? "border-[#10a37f] bg-[#10a37f]/10 text-[#10a37f]"
+                          : "border-[var(--border)] hover:bg-[var(--surface-hover)]"
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {userEmail && (
                 <div className="flex items-center justify-between border-t border-[var(--border)] pt-4">
                   <div>
@@ -699,9 +734,8 @@ export function SettingsModal({
           {tab === "memory" && (
             <div className="space-y-4">
               <div>
-                <label className="block font-display text-sm font-semibold">
-                  Custom Instructions
-                </label>
+                <h3 className="font-display text-sm font-semibold">Custom instructions</h3>
+                <label className="sr-only">Custom instructions</label>
                 <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
                   Applied to every non-temporary conversation.
                 </p>
