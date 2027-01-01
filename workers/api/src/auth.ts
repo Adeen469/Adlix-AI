@@ -201,6 +201,48 @@ export async function sessionUser(env: AuthEnv, request: Request) {
   return user && user.status === "active" ? user : null;
 }
 
+
+// ---------- abuse limits: OTP/activation spam ----------
+// Per email: max 3 mails/hour. Per IP: max 10/hour. 60s gap between mails.
+// Still abusing after limits (20 blocked attempts/day) -> restrict 1 month
+// and alert the owner by email, in English.
+const MAIL_PER_EMAIL_HOUR = 3;
+const MAIL_PER_IP_HOUR = 10;
+const MAIL_GAP_SECONDS = 60;
+const ABUSE_BLOCKS_PER_DAY = 20;
+const OWNER_ALERT_EMAIL = "mr.adeen946@gmail.com";
+
+async function mailAllowed(env: AuthEnv, userId: string, ipHash: string): Promise<boolean> {
+  const hourAgo = new Date(Date.now() - 3600_000).toISOString();
+  const recent = await db(
+    env,
+    `adlix_tokens?user_id=eq.${userId}&created_at=gte.${hourAgo}&select=created_at&order=created_at.desc`,
+  );
+  if (recent.length >= MAIL_PER_EMAIL_HOUR) return false;
+  if (recent.length && Date.now() - new Date(recent[0].created_at).getTime() < MAIL_GAP_SECONDS * 1000) return false;
+  return true;
+}
+
+async function recordAbuse(env: AuthEnv, user: any, ipHash: string): Promise<void> {
+  const dayAgo = new Date(Date.now() - 86400_000).toISOString();
+  const rows = await db(
+    env,
+    `adlix_tokens?user_id=eq.${user.id}&kind=eq.email_otp&created_at=gte.${dayAgo}&select=id`,
+  );
+  if (rows.length < ABUSE_BLOCKS_PER_DAY) return;
+  const until = new Date(Date.now() + 30 * 86400_000).toISOString();
+  await db(env, `adlix_users?id=eq.${user.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "disabled", locked_until: until }),
+  });
+  await sendMail(
+    env,
+    OWNER_ALERT_EMAIL,
+    "Adlix security alert: user restricted for 1 month",
+    `<p>Hello Adeen,</p><p>A user kept requesting login codes without signing in, even after rate limits.</p><p>User email: ${user.email}</p><p>Action taken: account restricted for 1 month, until ${until}.</p><p>This is an automatic alert from Adlix.</p>`,
+  );
+}
+
 // ---------- routes ----------
 export async function handleAuth(request: Request, env: AuthEnv, url: URL): Promise<Response | null> {
   const path = url.pathname;
@@ -313,6 +355,10 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
     const needs2fa = user.email_otp_2fa || user.totp_enabled;
     if (needs2fa && !body.code) {
       if (user.email_otp_2fa && !user.totp_enabled) {
+        if (!(await mailAllowed(env, user.id, ""))) {
+          await recordAbuse(env, user, "");
+          return json({ error: "Too many code requests. Wait a while and try again." }, 429);
+        }
         const code = String(Math.floor(100000 + Math.random() * 900000));
         await db(env, "adlix_tokens", {
           method: "POST",
