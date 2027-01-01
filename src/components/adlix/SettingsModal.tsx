@@ -61,16 +61,17 @@ interface SettingsModalProps {
   onSignOut: () => void;
 }
 
+// Tab order and names follow ChatGPT's settings, mapped to Adlix features.
 const TABS = [
-  { id: "profile", label: "Profile", icon: UserIcon },
-  { id: "security", label: "Security", icon: Shield },
   { id: "general", label: "General", icon: Monitor },
-  { id: "memory", label: "Memory", icon: Brain },
-  { id: "providers", label: "Providers (BYOK)", icon: KeyRound },
-  { id: "usage", label: "Usage & Quota", icon: Gauge },
-  { id: "archived", label: "Archived", icon: Archive },
-  { id: "data", label: "Data Controls", icon: Database },
-  { id: "shortcuts", label: "Shortcuts & Privacy", icon: Keyboard },
+  { id: "profile", label: "Account", icon: UserIcon },
+  { id: "security", label: "Security", icon: Shield },
+  { id: "memory", label: "Personalization", icon: Brain },
+  { id: "providers", label: "API Keys (BYOK)", icon: KeyRound },
+  { id: "usage", label: "Usage", icon: Gauge },
+  { id: "archived", label: "Archived chats", icon: Archive },
+  { id: "data", label: "Data controls", icon: Database },
+  { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
 ];
 
 export function SettingsModal({
