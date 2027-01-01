@@ -49,7 +49,7 @@ export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalP
       if (mode === "register") {
         const { status, data } = await authPost("register", { email: identifier, password });
         if (status !== 200) throw new Error(data.error || "Registration failed.");
-        setNotice("Activation link sent to your email. Open it in this same browser to activate your account.");
+        setNotice("Activation link sent to your email.");
       } else if (mode === "forgot") {
         await authPost("forgot", { email: identifier });
         setNotice("If this email has an account, a reset link was sent to it.");

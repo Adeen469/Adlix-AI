@@ -119,7 +119,8 @@ async function sendMail(env: AuthEnv, to: string, subject: string, html: string)
     const decoder = new TextDecoder();
     let buffer = "";
     async function readReply(): Promise<string> {
-      while (!/\n\d{3} /.test(buffer) && !/^\d{3} /.test(buffer)) {
+      // SMTP replies can be multiline: "250-..." lines end with "250 ..."
+      while (!/(^|\r\n)\d{3} [^\r\n]*(\r\n|$)/.test(buffer)) {
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
