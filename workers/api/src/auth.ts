@@ -782,7 +782,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
         attachments: Array.isArray(m.attachments)
           ? m.attachments.map((a: any) => ({
               id: a?.id, name: String(a?.name || "file").slice(0, 200),
-              type: a?.type, size: a?.size,
+              type: a?.type, mimeType: a?.mimeType || a?.type, size: a?.size,
               extractedText: a?.extractedText
                 ? String(a.extractedText).slice(0, 8000)
                 : undefined,

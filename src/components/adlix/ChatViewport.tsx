@@ -420,7 +420,7 @@ export function ChatViewport({
                       {msg.attachments && msg.attachments.length > 0 && (
                         <div className="flex flex-wrap justify-end gap-2">
                           {msg.attachments.map((att) =>
-                            att.mimeType.startsWith("image/") && att.dataUrl ? (
+                            (att.mimeType || "").startsWith("image/") && att.dataUrl ? (
                               <img
                                 key={att.id}
                                 src={att.dataUrl}

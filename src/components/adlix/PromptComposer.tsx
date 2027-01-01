@@ -437,7 +437,7 @@ export function PromptComposer({
                     transition={{ duration: 0.14 }}
                     className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs text-[var(--foreground)]"
                   >
-                    {att.mimeType.startsWith("image/") && att.dataUrl ? (
+                    {(att.mimeType || "").startsWith("image/") && att.dataUrl ? (
                       <img
                         src={att.dataUrl}
                         alt={att.name}
