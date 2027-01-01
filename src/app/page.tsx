@@ -1017,6 +1017,7 @@ export default function AdlixWorkspacePage() {
             });
           },
           onCompleted: (meta) => {
+            void refreshServerTelemetry();
             resolvedProvider = meta.provider;
             resolvedModel = meta.modelUsed;
             resolvedEstimated = meta.isEstimated;
@@ -1028,7 +1029,17 @@ export default function AdlixWorkspacePage() {
           },
           onError: (err) => {
             notify("error", err.message);
-            if (!userId && err.code === "QUOTA_EXCEEDED") {
+            if (!userId && (err.code === "QUOTA_EXCEEDED" || err.code === "GUEST_DAILY_LIMIT_REACHED")) {
+              setUsage((prev) => {
+                const base = prev ? normalizeUsageSummary(prev, "guest") : createDefaultGuestUsage();
+                const limit = base.quota.limit || 5;
+                const next = normalizeUsageSummary(
+                  { ...base, quota: { ...base.quota, used: limit, remaining: 0, reserved: 0 } },
+                  "guest"
+                );
+                platformAdapter.writeLocalJson(STORAGE_KEYS.usage, next);
+                return next;
+              });
               setAuthOpen(true);
             }
             if (!accumulatedText) {
