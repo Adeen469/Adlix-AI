@@ -838,7 +838,7 @@ export default {
                         usedModel,
                         "openai/gpt-oss-20b",
                         "openai/gpt-oss-120b",
-                        "qwen/qwen3-32b",
+                        "llama-3.3-70b-versatile",
                       ].filter((m, i, a) => a.indexOf(m) === i)
                     : [usedModel];
                 for (const model of ladder) {
@@ -851,7 +851,7 @@ export default {
                   } catch (e2) {
                     err = e2;
                     const mm = e2 instanceof Error ? e2.message : "";
-                    if (!mm.startsWith("HTTP_429")) break;
+                    if (!mm.startsWith("HTTP_429") && !mm.startsWith("HTTP_404")) break;
                   }
                 }
               }
@@ -910,7 +910,7 @@ export default {
 
           await writeEvent("message.completed", {
             requestId: body.requestId,
-            provider: usedProvider,
+            provider: hasByok ? `byok:${usedProvider}` : usedProvider,
             modelUsed: usedModel,
           });
           if (!hasByok && reservationId) {

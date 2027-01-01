@@ -777,7 +777,11 @@ export function ChatViewport({
 
                       {msg.modelUsed && (
                         <div className="flex items-center gap-1.5 text-[11px] text-[var(--muted-foreground)]">
-                          <span>{msg.providerUsed}</span>
+                          <span>
+                            {msg.providerUsed.startsWith("byok:")
+                              ? `BYOK · ${msg.providerUsed.slice(5)}`
+                              : msg.providerUsed}
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono">{msg.modelUsed}</span>
                           {msg.isEstimated && (
