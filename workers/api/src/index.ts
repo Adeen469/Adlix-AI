@@ -789,6 +789,46 @@ export default {
                 ? "openai/gpt-oss-120b"
                 : "openai/gpt-oss-20b"
               : modelId;
+
+          // Fetch pages the user links so Adlix can answer about them.
+          let fetchedContext = "";
+          try {
+            const recentUserText = body.messages
+              .filter((m: any) => m.role === "user")
+              .slice(-4)
+              .map((m: any) => String(m.content || ""))
+              .join("\n");
+            const urls = [...new Set(recentUserText.match(/https:\/\/[^\s<>"')\]]+/g) || [])].slice(0, 2);
+            for (const rawUrl of urls) {
+              try {
+                const u = new URL(rawUrl);
+                if (
+                  u.protocol !== "https:" ||
+                  /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[)/.test(u.hostname) ||
+                  u.hostname.endsWith(".local")
+                ) continue;
+                const res = await fetch(u.toString(), {
+                  headers: { "User-Agent": "Mozilla/5.0 (compatible; AdlixBot/1.0)" },
+                  signal: AbortSignal.timeout(6000),
+                  redirect: "follow",
+                });
+                const html = (await res.text()).slice(0, 200000);
+                const title = (html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || "").trim();
+                const text = html
+                  .replace(/<script[\s\S]*?<\/script>/gi, " ")
+                  .replace(/<style[\s\S]*?<\/style>/gi, " ")
+                  .replace(/<[^>]+>/g, " ")
+                  .replace(/&nbsp;/g, " ")
+                  .replace(/&amp;/g, "&")
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 6000);
+                fetchedContext += `\n\nFetched page: ${u.toString()}\nTitle: ${title || "(no title)"}\nContent: ${text || "(page returned no readable text - it may need login or JavaScript)"}`;
+              } catch {
+                fetchedContext += `\n\nCould not fetch: ${rawUrl} (site blocked or timed out). Tell the user honestly and ask them to paste the text or a screenshot.`;
+              }
+            }
+          } catch {}
           let fullText = "";
           let byokFellBack = false;
 
@@ -802,9 +842,10 @@ export default {
                   {
                     role: "system",
                     content:
-                      "You are Adlix, a helpful AI assistant. Match your answer length to the question: a simple question gets a short, direct answer (a few lines), and only give a detailed, structured answer when the user asks for detail, an explanation, a comparison, or the topic truly needs it. Do not use headings, tables, or long lists for simple questions. Never pad the answer. Reply in the exact language and script the user writes in. If the user writes Hindi in Roman letters (Hinglish, like 'bhai ye kaise hoga'), reply in the same Roman Hinglish, never in Devanagari Hindi script. Use Devanagari only when the user writes in Devanagari.",
+                      "You are Adlix, a helpful AI assistant. Match your answer length to the question: a simple question gets a short, direct answer (a few lines), and only give a detailed, structured answer when the user asks for detail, an explanation, a comparison, or the topic truly needs it. Do not use headings, tables, or long lists for simple questions. Never pad the answer. Reply in the exact language and script the user writes in. If the user writes Hindi in Roman letters (Hinglish, like 'bhai ye kaise hoga'), reply in the same Roman Hinglish, never in Devanagari Hindi script. Use Devanagari only when the user writes in Devanagari. The language and script of the user's latest message always win over any memory, preference or custom instruction about language. If fetched web page content is provided below, answer from it directly and never say you cannot browse or open links.",
                   },
                   ...(body.systemPrompt ? [{ role: "system", content: body.systemPrompt }] : []),
+                  ...(fetchedContext ? [{ role: "system", content: fetchedContext }] : []),
                   ...body.messages,
                 ],
                 max_tokens: maxTokens,
