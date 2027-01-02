@@ -552,7 +552,7 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       ].join("")),
     );
     if (!sent) {
-      return json({ error: "We could not send the activation email. This is a system issue on our side, please try again in a few minutes.", debug: lastMailError }, 502);
+      return json({ error: "We could not send the activation email. This is a system issue on our side, please try again in a few minutes." }, 502);
     }
     return json({ ok: true, message: "Activation link sent to your email." }, 200, {
       "Set-Cookie": cookie("adlix_browser", browserKey, ACTIVATION_HOURS * 3600),
@@ -1262,6 +1262,40 @@ export async function handleAuth(request: Request, env: AuthEnv, url: URL): Prom
       ].join("")));
     }
     return json(GENERIC);
+  }
+
+  // Password reset completion (link from email, single use, 1 hour)
+  if (request.method === "POST" && path === "/api/v1/auth/reset") {
+    const token = String(body.token || "");
+    const password = String(body.password || "");
+    if (password.length < 10 || password.length > 128) {
+      return json({ error: "Password must be at least 10 characters." }, 400);
+    }
+    if (!token) return json({ error: "This reset link is invalid or expired. Request a new one." }, 400);
+    const rows = await db(
+      env,
+      `adlix_tokens?kind=eq.password_reset&token_hash=eq.${await sha256Hex(token)}&used_at=is.null&select=*&limit=1`,
+    );
+    const row = rows?.[0];
+    if (!row || new Date(row.expires_at).getTime() < Date.now()) {
+      return json({ error: "This reset link is invalid or expired. Request a new one." }, 400);
+    }
+    await db(env, `adlix_tokens?id=eq.${row.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ used_at: new Date().toISOString() }),
+    });
+    await db(env, `adlix_users?id=eq.${row.user_id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        password_hash: await hashPassword(password, env.AUTH_PEPPER || ""),
+        failed_logins: 0,
+        locked_until: null,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    // Sign out everywhere after a reset.
+    await db(env, `adlix_sessions?user_id=eq.${row.user_id}`, { method: "DELETE" }).catch(() => null);
+    return json({ ok: true, message: "Password changed. Please sign in." });
   }
 
   return json({ error: "Not found" }, 404);
