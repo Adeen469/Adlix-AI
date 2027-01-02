@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { AdlixMark } from "@/components/adlix/AdlixLogo";
+import { Eye, EyeOff } from "lucide-react";
 
 export default function ResetPage() {
   const [password, setPassword] = useState("");
@@ -8,6 +9,7 @@ export default function ResetPage() {
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [show, setShow] = useState(false);
 
   async function submit() {
     setError("");
@@ -51,7 +53,7 @@ export default function ResetPage() {
             <p className="mb-4 text-center text-sm text-zinc-400">Choose a new password for your Adlix account.</p>
             <label className="mb-1 block text-sm">New password</label>
             <input
-              type="password"
+              type={show ? "text" : "password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="mb-3 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-emerald-500"
@@ -59,13 +61,17 @@ export default function ResetPage() {
             />
             <label className="mb-1 block text-sm">Confirm password</label>
             <input
-              type="password"
+              type={show ? "text" : "password"}
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && submit()}
               className="mb-3 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-emerald-500"
               autoComplete="new-password"
             />
+            <button type="button" onClick={() => setShow((v) => !v)} className="mb-3 flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-100">
+              {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              {show ? "Hide password" : "Show password"}
+            </button>
             {error && <p className="mb-3 text-sm text-red-400">{error}</p>}
             <button
               onClick={submit}

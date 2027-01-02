@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import * as RadixDialog from "@radix-ui/react-dialog";
-import { AlertCircle, Loader2, X } from "lucide-react";
+import { AlertCircle, Eye, EyeOff, Loader2, X } from "lucide-react";
 import { AdlixMark } from "@/components/adlix/Sidebar";
 import { cn } from "@/lib/utils";
 
@@ -42,6 +42,7 @@ export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalP
   }, [open]);
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [code, setCode] = useState("");
   const [needs2fa, setNeeds2fa] = useState(false);
   const [mfaMethods, setMfaMethods] = useState<string[]>([]);
@@ -145,6 +146,7 @@ export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalP
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50" />
         <RadixDialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-zinc-950 p-6 text-zinc-100 shadow-2xl">
+          <style>{`input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus { -webkit-text-fill-color: #f4f4f5; -webkit-box-shadow: 0 0 0 1000px #18181b inset; caret-color: #f4f4f5; transition: background-color 9999s ease-in-out 0s; }`}</style>
           <div className="mb-5 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <AdlixMark className="h-7 w-7" />
@@ -171,16 +173,26 @@ export function AuthModal({ open, onClose, onSuccess, initialError }: AuthModalP
             </div>
 
             {mode !== "forgot" && (
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === "register" ? "Password (10+ characters)" : "Password"}
-                autoComplete={mode === "register" ? "new-password" : "current-password"}
-                required
-                minLength={mode === "register" ? 10 : undefined}
-                className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-sm outline-none focus:border-emerald-400/60"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={mode === "register" ? "Password (10+ characters)" : "Password"}
+                  autoComplete={mode === "register" ? "new-password" : "current-password"}
+                  required
+                  minLength={mode === "register" ? 10 : undefined}
+                  className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 pr-10 text-sm outline-none focus:border-emerald-400/60"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-zinc-400 hover:text-zinc-100"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             )}
 
             {needs2fa && mode === "login" && (
