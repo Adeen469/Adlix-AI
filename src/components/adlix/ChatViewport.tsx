@@ -259,7 +259,7 @@ export function ChatViewport({
         <DotPattern />
         <div className="relative z-10 flex w-full max-w-2xl flex-col items-center text-center">
           <BlurFade delay={0} yOffset={6}>
-            <div className="mb-4 h-11 w-11 overflow-hidden rounded-full border border-[var(--border)] shadow-xs">
+            <div className="mb-4 h-12 w-12 overflow-hidden rounded-2xl shadow-xs">
               <AdlixMark className="h-full w-full" />
             </div>
           </BlurFade>
@@ -297,7 +297,7 @@ export function ChatViewport({
                     <Icon className="h-3.5 w-3.5 text-[#10a37f] shrink-0" />
                     <span>{item.title}</span>
                   </div>
-                  <span className="mt-1 line-clamp-1 text-xs text-[var(--muted-foreground)]">
+                  <span className="mt-1 line-clamp-2 text-left text-xs text-[var(--muted-foreground)]">
                     {item.prompt}
                   </span>
                 </SpotlightCard>

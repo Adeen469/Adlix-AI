@@ -1060,7 +1060,7 @@ export function Sidebar({
                     {userDisplayName || userEmail}
                   </div>
                   <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                    "Free"
+                    Free
                   </div>
                 </div>
                 <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />

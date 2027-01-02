@@ -427,7 +427,7 @@ export const SIDEBAR_WIDTH_BOUNDS = {
 
 export const CANVAS_WIDTH_BOUNDS = {
   min: 320,
-  default: 520,
+  default: 460,
   max: 780,
 } as const;
 
@@ -450,7 +450,7 @@ export function clampCanvasWidth(
   viewportWidth: number,
   sidebarReservedWidth = 0
 ): number {
-  const minChatWidth = 320;
+  const minChatWidth = 560;
   const availableMax = Math.max(
     CANVAS_WIDTH_BOUNDS.min,
     viewportWidth - sidebarReservedWidth - minChatWidth
