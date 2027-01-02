@@ -117,7 +117,7 @@ export function CanvasPanel({
       exit={{ opacity: 0, x: 24 }}
       transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
       style={{ "--canvas-width": `${widthPx}px` } as React.CSSProperties}
-      className="no-print fixed inset-0 z-30 flex h-full w-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--background)] md:relative md:inset-auto md:z-auto md:w-[var(--canvas-width)] md:border-l md:border-[var(--border)]"
+      className="no-print fixed inset-0 z-30 flex h-full w-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--background)] md:relative md:inset-auto md:z-auto md:w-[var(--canvas-width)] md:border-l md:border-t md:border-[var(--border)]"
     >
       {/* Hold & Drag Left-Edge Resize Handle */}
       {onResizeWidth && (
